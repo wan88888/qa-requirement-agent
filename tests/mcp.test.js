@@ -64,7 +64,7 @@ test('真实 SDK 通过本地 MCP 协议桩发现工具、读取 wiki、创建�
     if (message.method === 'initialize') result = { protocolVersion: message.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'local-test-mcp', version: '1.0' } };
     else if (message.method === 'tools/list') result = { tools: [
       { name: 'fetch-doc', inputSchema: { type: 'object', properties: { doc_id: { type: 'string' } }, required: ['doc_id'], additionalProperties: false } },
-      { name: 'create-doc', inputSchema: { type: 'object', properties: { title: { type: 'string' }, markdown: { type: 'string' } }, required: ['title', 'markdown'], additionalProperties: false } },
+      { name: 'create-doc', inputSchema: { type: 'object', properties: { title: { type: 'string' }, markdown: { type: 'string' }, folder_token: { type: 'string' } }, required: ['title', 'markdown'], additionalProperties: false } },
     ] };
     else if (message.method === 'tools/call') {
       calls.push(message.params);
@@ -85,8 +85,22 @@ test('真实 SDK 通过本地 MCP 协议桩发现工具、读取 wiki、创建�
   const url = await client.createReport('测试报告', '# 评审报告\n' + DEMO_DOCUMENT.content);
   const back = await client.fetchDocument(url);
   assert.ok(back.content.startsWith('# 评审报告')); assert.equal(created, 1);
+  assert.equal(Object.hasOwn(calls.find(c => c.name === 'create-doc').arguments, 'folder_token'), false);
+  await client.createReport('项目报告', '版本摘要', 'fldcnProjectFolder');
+  assert.deepEqual(calls.at(-1).arguments, { title: '项目报告', markdown: '版本摘要', folder_token: 'fldcnProjectFolder' });
   await assert.rejects(client.call('create-doc', { title: '没有正文' }), /schema/);
-  assert.equal(created, 1);
+  assert.equal(created, 2);
+});
+
+test('指定报告目录而创建工具未声明此参数时，不发送创建请求', async () => {
+  const client = new FeishuClient({});
+  client.connect = async () => {};
+  client.schema = () => ({ properties: { title: {}, markdown: {} } });
+  let calls = 0;
+  client.call = async () => { calls++; };
+  await assert.rejects(client.createReport('报告', '摘要', 'fldcnProjectFolder'), error =>
+    error.code === 'MCP_REPORT_FOLDER_UNSUPPORTED' && error.confirmedNotCreated === true);
+  assert.equal(calls, 0);
 });
 
 test('MCP 截断内容不支持分页时明确拒绝，不进行部分评审', async () => {

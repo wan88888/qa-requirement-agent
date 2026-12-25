@@ -27,7 +27,10 @@ export function qualitySummary(task) {
   const confirmed = q.requirements.filter(r => r.status === 'confirmed');
   const cases = task.report?.cases || [];
   const covered = confirmed.filter(r => cases.some(c => adopted(q.feedback[c.id]) && q.links[c.id]?.includes(r.id)));
-  return { total: all.length, reviewed: all.filter(t => q.feedback[t.id] && q.feedback[t.id].status !== 'pending').length, adopted: all.filter(t => adopted(q.feedback[t.id])).length, rejected: all.filter(t => q.feedback[t.id]?.status === 'dismissed').length, confirmedRequirements: confirmed.length, coveredRequirements: covered.length, coverage: confirmed.length && q.baselineComplete ? covered.length / confirmed.length : null, baselineComplete: q.baselineComplete, unlinkedCases: cases.filter(c => !q.links[c.id]?.length).length };
+  const items = task.report?.cases || task.report?.issues || [];
+  const pending = items.filter(item => !q.feedback[item.id] || q.feedback[item.id].status === 'pending');
+  return { pendingItems: pending.length, pendingP0: pending.filter(i => i.priority === 'P0').length,
+    adoptedItems: items.filter(item => adopted(q.feedback[item.id])).length, revision: q.revision, total: all.length, reviewed: all.filter(t => q.feedback[t.id] && q.feedback[t.id].status !== 'pending').length, adopted: all.filter(t => adopted(q.feedback[t.id])).length, rejected: all.filter(t => q.feedback[t.id]?.status === 'dismissed').length, confirmedRequirements: confirmed.length, coveredRequirements: covered.length, coverage: confirmed.length && q.baselineComplete ? covered.length / confirmed.length : null, baselineComplete: q.baselineComplete, unlinkedCases: cases.filter(c => !q.links[c.id]?.length).length };
 }
 export function mutateQuality(task, input, otherTask) {
   object(input);
@@ -36,6 +39,27 @@ export function mutateQuality(task, input, otherTask) {
   const q = structuredClone(qualityOf(task)); revision(q.revision, input.revision);
   const actor = text(input.actor, '审核人', 100);
   const note = text(input.note ?? '', '说明', 2400, false);
+  if (input.action === 'batch-feedback') {
+    const ids = input.targetIds;
+    const available = task.report.cases || task.report.issues || [];
+    if (!Array.isArray(ids) || !ids.length || ids.length > 80 || new Set(ids).size !== ids.length ||
+        !['accepted','dismissed'].includes(input.status) || input.patch ||
+        ids.some(id => !available.some(t => t.id === id) || (q.feedback[id] && q.feedback[id].status !== 'pending'))) {
+      throw new AppError('批量审核仅支持本任务中未重复的待审用例或意见。');
+    }
+    if (!note) throw new AppError('请填写整批审核依据。');
+    const batchId = randomUUID(), time = now();
+    for (const id of ids) {
+      q.feedback[id] = { status:input.status, actor, note, updatedAt:time };
+      const issue = task.report.issues?.find(item => item.id === id);
+      if (issue) issue.status = input.status;
+      q.audit.push({ action:'feedback', target:id, status:input.status, batchId, time, actor, note, beforeRevision:q.revision });
+    }
+    q.revision++;
+    task.quality = q;
+    if (task.publish.url) task.publish.outOfDate = true;
+    return task;
+  }
   if (input.action === 'feedback') {
     const target = targets(task).find(t => t.id === input.targetId);
     if (!target || !decisions.includes(input.status)) throw new AppError('审核对象或状态无效。');
@@ -96,13 +120,38 @@ export function mutateQuality(task, input, otherTask) {
   if (task.publish.url) task.publish.outOfDate = true;
   return task;
 }
+// Only reviewed decisions travel with the exact document snapshot. Never inherit case approval.
+export function reviewContext(review) {
+  const q = qualityOf(review);
+  const issues = review.report.issues.filter(i => adopted(q.feedback[i.id])).map(i => ({
+    id: i.id, title: i.title, priority: i.priority, quote: i.quote, suggestion: i.suggestion, note: q.feedback[i.id].note,
+  }));
+  const requirements = q.requirements.filter(r => r.status === 'confirmed').map(({ title, quote, note }) => ({ title, quote, note }));
+  return { issues, requirements };
+}
+
+export function inheritBaseline(task, review) {
+  const previous = qualityOf(review);
+  if (!previous.requirements.some(r => r.status !== 'pending')) return;
+  const q = qualityOf(task);
+  q.requirements = structuredClone(previous.requirements);
+  q.importedFrom = review.id;
+  q.baselineComplete = previous.baselineComplete;
+  q.baseline = previous.baseline;
+  for (const c of task.report.cases) {
+    const matches = q.requirements.filter(r => r.status === 'confirmed' && r.quote === c.quote);
+    if (matches.length) q.links[c.id] = matches.map(r => r.id);
+  }
+  task.quality = q;
+}
 export function createRun(task, input) {
   object(input);
   if (task.kind !== 'cases' || task.status !== 'completed' || !task.report?.cases?.length) throw new AppError('请选择已完成的测试用例任务。');
   const q = qualityOf(task);
+  if (input.qualityRevision !== undefined) revision(q.revision, input.qualityRevision);
   const cases = task.report.cases.filter(c => adopted(q.feedback[c.id]));
   if (!cases.length) throw new AppError('请先审核并采纳要执行的用例。执行计划只包含已采纳用例。');
-  return { id: randomUUID(), kind: 'execution', revision: 0, taskId: task.id, title: task.title, version: text(input.version, '版本', 150), environment: text(input.environment, '环境', 150), build: text(input.build, '构建号', 150), owner: text(input.owner, '负责人', 100), createdAt: now(), updatedAt: now(), sourceFingerprint: task.source.fingerprint, sourceUrl: task.source.url, qualityRevision: q.revision, requirements: structuredClone(q.requirements.filter(r => r.status === 'confirmed')), baselineComplete: q.baselineComplete, cases: structuredClone(cases), feedback: structuredClone(q.feedback), links: structuredClone(q.links), results: {}, history: [] };
+  return { id: randomUUID(), kind: 'execution', revision: 0, projectId: task.projectId, versionId: task.versionId, taskId: task.id, title: task.title, version: text(input.version, '版本', 150), environment: text(input.environment, '环境', 150), build: text(input.build, '构建号', 150), owner: text(input.owner, '负责人', 100), createdAt: now(), updatedAt: now(), sourceFingerprint: task.source.fingerprint, sourceUrl: task.source.url, qualityRevision: q.revision, requirements: structuredClone(q.requirements.filter(r => r.status === 'confirmed')), baselineComplete: q.baselineComplete, cases: structuredClone(cases), feedback: structuredClone(q.feedback), links: structuredClone(q.links), results: {}, history: [] };
 }
 export function normalizeResults(run, rows) {
   if (!Array.isArray(rows) || !rows.length || rows.length > 80) throw new AppError('每次导入需要 1–80 条执行结果。');
@@ -115,16 +164,27 @@ export function normalizeResults(run, rows) {
     const actual = text(row.actual ?? '', '实际结果', 4000, row.status !== 'not_run');
     const evidence = text(row.evidence ?? '', '执行证据', 2000, false);
     const tester = text(row.tester ?? '', '执行人', 100, row.status !== 'not_run');
-    const bugIds = typeof row.bugIds === 'string' ? row.bugIds.split(/[，,]/).map(s=>s.trim()).filter(Boolean) : row.bugIds || [];
+    const bugIds = typeof row.bugIds === 'string' ? row.bugIds.split(/[，,]/).map(s=>s.trim()).filter(Boolean) : row.bugIds ?? run.results[caseId]?.bugIds ?? [];
     if (!Array.isArray(bugIds) || bugIds.length > 30 || bugIds.some(id => typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(id))) throw new AppError('缺陷 ID 需使用记录 ID 或工单编号，多个以逗号分隔。');
-    return { caseId, status: row.status, actual, evidence, tester, bugIds: [...new Set(bugIds)] };
+    const attachments=row.attachments??run.results[caseId]?.attachments??[];
+    if(!Array.isArray(attachments)||attachments.length>5||attachments.some(id=>typeof id!=='string'||!run.evidenceFiles?.some(f=>f.id===id&&f.caseId===caseId))) throw new AppError('附件无效或不属于本用例。');
+    return { caseId, status: row.status, actual, evidence, tester, bugIds: [...new Set(bugIds)], ...(attachments.length?{attachments}: {}) };
   });
 }
 export function applyResults(run, input) {
   object(input); revision(run.revision, input.revision);
   const rows = normalizeResults(run, input.rows);
   const time = now();
-  for (const row of rows) { run.history.push({ caseId: row.caseId, before: run.results[row.caseId] || null, after: row, time }); run.results[row.caseId] = { ...row, recordedAt: time }; }
+  for (const row of rows) {
+    const before=run.results[row.caseId]||null;
+    const ready=run.defects?.records.filter(b=>b.ready&&before?.bugIds.includes(b.id)&&row.bugIds.includes(b.id))||[];
+    if(ready.length && ['passed','failed'].includes(row.status)) {
+      if(['failed','blocked'].includes(before.status)) row.retestIds=ready.map(b=>b.id);
+      else if(before.status===row.status&&before.retestIds) row.retestIds=before.retestIds.filter(id=>row.bugIds.includes(id));
+    }
+    run.history.push({caseId:row.caseId,before,after:row,time,operator:input.operator});
+    run.results[row.caseId]={...row,recordedAt:time};
+  }
   run.revision++; run.updatedAt = time; return run;
 }
 export function executionSummary(run) {
@@ -139,9 +199,11 @@ export function attachExecution(task, run, input) {
   if (task.kind !== 'bugs' || task.status !== 'completed') throw new AppError('只有已完成的版本报告可以关联执行快照。');
   if (['creating', 'uncertain', 'verifying', 'verify_failed'].includes(task.publish.status)) throw new AppError('请先完成已有飞书快照核验，再关联执行结果。', 409);
   revision(qualityOf(task).revision, input.revision);
+  if (task.projectId !== run.projectId || task.versionId !== run.versionId) throw new AppError('执行计划与报告必须属于同一项目和版本。');
   if (task.source.version !== run.version) throw new AppError('执行计划版本必须与报告版本精确一致。');
   if (input.confirmScope !== true) throw new AppError('请确认执行计划与 BugList 属于同一项目和测试范围。');
   const actor = text(input.actor, '确认人', 100);
+  if (input.runRevision !== undefined) revision(run.revision, input.runRevision);
   task.execution = structuredClone(run);
   const q = structuredClone(qualityOf(task)); q.revision++; q.audit.push({ time: now(), actor, action: 'attach-execution', target: run.id, runRevision: run.revision }); task.quality = q;
   if (task.publish.url) task.publish.outOfDate = true;
@@ -185,6 +247,11 @@ export function qualityMarkdown(task) {
 export function executionMarkdown(run, records) {
   const s = executionSummary(run);
   const lines = ['## 测试执行快照', `计划：${run.id}；版本：${safe(run.version)}；环境：${safe(run.environment)}；构建：${safe(run.build)}；负责人：${safe(run.owner)}`, `快照修订：${run.revision}；最后记录：${run.updatedAt}`, `计划用例：${s.planned}；通过：${s.passed}；失败：${s.failed}；阻塞：${s.blocked}；跳过：${s.skipped}；未执行：${s.not_run}`, `通过率（通过 / [通过+失败]）：${s.passRate === null ? '暂无可计算数据' : (s.passRate*100).toFixed(1)+'%'}。阻塞、跳过和未执行不计入此分母。`, `已确认需求点：${s.requirements}；有关联用例：${s.linkedRequirements}；关联用例全部通过：${s.passedRequirements}。${run.baselineComplete ? '基线范围已人工确认。' : '基线范围未确认完整，不计算需求覆盖率。'}`, '执行结果来自人工填写或导入，系统未独立运行测试；通过率不等于可上线。'];
-  for(const c of run.cases) { const r=run.results[c.id]; lines.push(`- ${c.id} · ${safe(c.title)} · ${r?.status || 'not_run'}；实际：${safe(r?.actual)}；证据：${safe(r?.evidence)}；执行人：${safe(r?.tester)}；缺陷：${(r?.bugIds || []).map(id => `${safe(id)}${records ? records.some(b=>b.id===id) ? '（已匹配本报告）' : '（未匹配本报告）' : ''}`).join('、')}`); }
+  if (!records && run.defects?.fetchedAt) lines.push('关联缺陷同步时间 ' + run.defects.fetchedAt);
+  for(const c of run.cases) { const r=run.results[c.id]; lines.push(`- ${c.id} · ${safe(c.title)} · ${r?.status || 'not_run'}；实际：${safe(r?.actual)}；证据：${safe(r?.evidence)}；执行人：${safe(r?.tester)}；缺陷：${(r?.bugIds || []).map(id => {
+    const match=(records || run.defects?.records || []).find(b=>b.id===id);
+    const label=records ? match ? '（已匹配本报告）' : '（未匹配本报告）' : '';
+    return safe(id)+label+(match?' · '+safe(match.status)+' · '+safe(match.title):'');
+  }).join('、')}`); }
   return lines.join('\n\n');
 }

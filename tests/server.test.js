@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
@@ -170,4 +170,54 @@ test('已发布报告修订版独立发布且重试幂等，原报告保持原�
  assert.equal(app.store.get(copy.id).publish.status,'published');assert.equal(creates,2);
  assert.equal((await(await app.request(`/api/tasks/${original.id}/republish`,'POST',{revision:1})).json()).id,copy.id);await app.idle();assert.equal(creates,2);
  assert.ok(!docs.get('https://team.feishu.cn/docx/revision1').includes('已经人工修订的摘要'));assert.ok(docs.get('https://team.feishu.cn/docx/revision2').includes('已经人工修订的摘要'));
+});
+
+test('页面测试模型后方可保存，配置热切换并加密持久化，密钥不跨服务复用', async t => {
+  let usedModel, attempts = 0;
+  const app = await setup(t, { config: liveConfig, modelFetch: async (url, init) => {
+    attempts++;
+    assert.equal(url.origin, 'https://api.deepseek.com');
+    assert.equal(init.headers.Authorization, 'Bearer candidate-token');
+    assert.equal(JSON.parse(init.body).model, 'fixture-model');
+    if (attempts === 1) return new Response('{}', {status: 401});
+    return Response.json({ choices: [{ finish_reason:'stop', message: {content:'{"ok":true}'} }] });
+  }, reviewer: async (source, config) => { usedModel = config.llm.model; return demoReview(source); } });
+  const body = { provider:'deepseek', model:'fixture-model', key:'candidate-token' };
+  const post = (action, data) => app.request('/api/model/' + action, 'POST', data);
+  const active = async () => (await (await app.request('/api/config')).json()).model;
+  assert.equal((await post('check', { ...body, key:'' })).status, 400);
+  assert.equal((await post('check', body)).status, 502);
+  assert.equal((await post('save', body)).status, 409);
+  const check = await post('check', body);
+  assert.equal(check.status, 200);
+  const receipt = await check.json();
+  assert.equal((await active()).name, 'fake-model');
+  assert.equal((await post('save', { ...body, ...receipt, model:'untested' })).status, 409);
+  const saved = await post('save', { ...body, ...receipt });
+  assert.equal(saved.status, 200); assert.ok(!(await saved.text()).includes(body.key));
+  assert.equal((await post('save', { ...body, ...receipt })).status, 409);
+  assert.equal((await active()).name, body.model);
+  await app.request('/api/tasks', 'POST', { mode:'live', sourceType:'sample' });
+  await app.idle(); assert.equal(usedModel, body.model);
+  const ciphertext = readFileSync(join(app.directory, 'auth', 'model-settings.enc'), 'utf8');
+  assert.ok(!ciphertext.includes(body.key));
+  const reopened = await setup(t, { directory:app.directory, config:liveConfig });
+  assert.equal((await (await reopened.request('/api/config')).json()).model.name, body.model);
+  assert.equal((await post('check', { ...body, key:'' })).status, 200);
+  assert.equal((await post('check', { ...body, key:'', baseUrl:'https://example.test/v1' })).status, 400);
+  assert.equal(attempts, 3);
+});
+
+test('重启不会改写已完成的历史任务或更新时间',t=>{
+  const directory=mkdtempSync(join(tmpdir(),'qa-restart-'));
+  const store=new Store(directory);
+  t.after(()=>{store.close();rmSync(directory,{recursive:true,force:true});});
+  const {task}=store.create({title:'模拟历史任务',mode:'demo',sourceType:'sample'},'sim-restart');
+  store.stage(task.id,'completed','已完成');
+  const prior=store.get(task.id);
+  const count=()=>store.db.prepare('SELECT total_changes() AS n').get().n;
+  const changes=count();
+  store.recover();
+  assert.equal(count(),changes);
+  assert.deepEqual(store.get(task.id),prior);
 });

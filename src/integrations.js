@@ -2,7 +2,7 @@ import { startCall } from './usage.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import Ajv from 'ajv';
-import { AppError, DIMENSIONS, REVIEW_SCHEMA, MAX_DOCUMENT_CHARS, parseSource } from './review.js';
+import { AppError, DIMENSIONS, REVIEW_SCHEMA, MAX_DOCUMENT_CHARS, parseSource, maskBotLinks } from './review.js';
 import { oauthConfiguration } from './feishu-auth.js';
 
 export function parseFeishuUrl(value, allowedHosts = '') {
@@ -42,7 +42,7 @@ export function modelConfigError(config) {
   if (url.search || url.hash) return 'LLM_BASE_URL 不应包含查询参数或锚点。';
   // Prevent a stale URL override from sending a provider key to another official service.
   if (c.provider && c.provider !== 'custom' && url.hostname !== new URL(MODEL_PROVIDERS[c.provider].baseUrl).hostname) return '服务商与 LLM_BASE_URL 不匹配；请清空地址使用预设，代理服务请选择 custom。';
-  if (!c.key || !c.model) return '请在 .env 填写 LLM_API_KEY 和 LLM_MODEL，重启后再试。';
+  if (!c.key || !c.model) return '请在连接设置中填写 API Key 和模型名称。';
   return null;
 }
 export const isModelReady = config => !modelConfigError(config);
@@ -50,7 +50,7 @@ export function publicModelConfig(config) {
   const c = config.llm;
   let baseUrl = '';
   try { const url = serviceUrl(c.baseUrl); baseUrl = `${url.origin}${url.pathname}`; } catch { /* Never expose invalid credential-bearing URLs. */ }
-  return { configured: isModelReady(config), provider: c.provider || 'custom', label: MODEL_PROVIDERS[c.provider]?.label || '自定义兼容服务', name: c.model || null, vision: c.vision === true, mode: c.mode, outputFormat: c.outputFormat || 'json_schema', baseUrl, error: modelConfigError(config) };
+  return { configured: isModelReady(config), hasKey: Boolean(c.key), provider: c.provider || 'custom', label: MODEL_PROVIDERS[c.provider]?.label || '自定义兼容服务', name: c.model || null, vision: c.vision === true, mode: c.mode, outputFormat: c.outputFormat || 'json_schema', baseUrl, error: modelConfigError(config) };
 }
 export const isFeishuReady = config => config.feishu.authReady ? config.feishu.authReady() : Boolean(config.feishu.token || config.feishu.bearer);
 
@@ -76,6 +76,7 @@ export async function modelReview(source, config, fetchImpl = fetch) {
 }
 
 export async function requestModel({ system, input, schema, name, images = [] }, config, fetchImpl = fetch) {
+  input = maskBotLinks(input);
   const configError = modelConfigError(config);
   if (configError) throw new AppError(configError, 409, 'MODEL_NOT_CONFIGURED');
   const format = { type: 'json_schema', name, strict: true, schema };
@@ -136,7 +137,7 @@ export class FeishuClient {
     const headers = { 'X-Lark-MCP-Allowed-Tools': 'fetch-doc,create-doc' };
     if (this.config.token) headers['X-Lark-MCP-UAT'] = this.config.token;
     if (this.config.bearer) headers.Authorization = `Bearer ${this.config.bearer}`;
-    const client = new Client({ name: 'qa-requirement-agent', version: '0.1.0' }, { capabilities: {} });
+    const client = new Client({ name: 'qa-requirement-agent', version: '1.1.0' }, { capabilities: {} });
     try {
       const endpoint = serviceUrl(this.config.url);
       const transport = new StreamableHTTPClientTransport(endpoint, {
@@ -202,8 +203,18 @@ export class FeishuClient {
     }
     throw new AppError('文档分页超出上限，请拆分后重试。', 413, 'DOCUMENT_TOO_LARGE');
   }
-  async createReport(title, markdown) {
-    const data = documentPayload(await this.call('create-doc', { title, markdown }));
+  async createReport(title, markdown, folderToken = '') {
+    const args = { title, markdown };
+    if (folderToken !== '') {
+      await this.connect();
+      if (!this.schema('create-doc').properties?.folder_token) {
+        const error = new AppError('当前飞书创建工具不支持向指定文件夹发布报告。请检查连接的工具版本。', 409, 'MCP_REPORT_FOLDER_UNSUPPORTED');
+        error.confirmedNotCreated = true;
+        throw error;
+      }
+      args.folder_token = folderToken;
+    }
+    const data = documentPayload(await this.call('create-doc', args));
     const rawUrl = data?.doc_url || data?.url || data?.document_url;
     if (!rawUrl) throw new AppError('飞书创建请求已返回，但缺少报告 URL。请到飞书核实；为避免重复，不会自动再次创建。', 502, 'PUBLISH_UNCERTAIN');
     return parseFeishuUrl(rawUrl).url;

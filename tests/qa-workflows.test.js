@@ -299,3 +299,14 @@ test('输入不完整不会调用模型，新功能不接受演示伪装为真�
   ]) assert.ok((await app.req('/api/tasks', input)).status >= 400);
   assert.equal(calls, 0); assert.equal(app.store.list().length, 0);
 });
+
+test('用例允许同一节逐行精确引用，不跨越遗漏内容、标题或视觉观察', async () => {
+  const {caseEvidence} = await import('../src/qa-workflows.js');
+  const doc={blocks:[{text:'- 兑换规则',line:1,section:'兑换'},{text:'- 输入后确认',line:2,section:'兑换'}]};
+  const quote='- 兑换规则\n- 输入后确认';
+  assert.equal(caseEvidence(quote,doc),doc.blocks[0]);
+  assert.equal(caseEvidence(quote+'成功',doc),null);
+  for (const patch of [{kind:'visual'},{section:'支付'},{line:3}]) {
+    assert.equal(caseEvidence(quote,{blocks:[doc.blocks[0],{...doc.blocks[1],...patch}]}),null);
+  }
+});

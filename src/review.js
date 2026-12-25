@@ -6,6 +6,21 @@ export const CATEGORIES = { unreasonable: '不合理需求', missing: '缺失需
 export const MAX_DOCUMENT_CHARS = 48000;
 export const hash = value => createHash('sha256').update(value).digest('hex');
 
+// The final path component of a Feishu/Lark bot webhook is a credential.
+// Keep the original fingerprint for source comparison, never the URL in the review.
+export function maskBotLinks(value) {
+  return value.replace(/https?:\/\/open\.(?:feishu\.cn|larksuite\.com)\/open-apis\/bot\/(?:v2\/)?hook\/[a-z0-9_-]+(?:\?[\w%&=+.-]+)?/gi, '[飞书机器人地址已隐藏]');
+}
+
+export function safeRequirement(source) {
+  const serialized = JSON.stringify(source);
+  const masked = maskBotLinks(serialized);
+  if (masked === serialized) return source;
+  const clean = JSON.parse(masked);
+  clean.unsupported.push('飞书机器人地址已隐藏，指纹和字符数按原文计算');
+  return clean;
+}
+
 export class AppError extends Error {
   constructor(message, status = 400, code = 'INVALID_INPUT') { super(message); this.status = status; this.code = code; }
 }

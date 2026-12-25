@@ -90,3 +90,19 @@ test('兼容模式发送 chat 结构化请求，并校验 finish_reason', async 
   assert.equal(result.issues.length, 8);
   await assert.rejects(modelReview(source, chat, async () => Response.json({ choices: [{ finish_reason: 'length' }] })), /截断/);
 });
+
+test('飞书机器人地址在需求快照及模型文本输入中隐藏，普通链接和源文档指纹保留', async () => {
+  const {safeRequirement} = await import('../src/review.js');
+  const hook = 'https://open.feishu.cn/open-apis/bot/v2/hook/example-test-key';
+  const doc = parseSource('退款通知使用 ' + hook + '\n说明见 https://team.feishu.cn/wiki/guide', '通知验收');
+  const masked = safeRequirement(doc);
+  assert.equal(masked.fingerprint,doc.fingerprint);
+  assert.equal(masked.characterCount,doc.characterCount);
+  assert.equal(JSON.stringify(masked).includes('example-test-key'),false);
+  assert.ok(masked.blocks[0].text.includes('地址已隐藏'));
+  assert.equal(masked.blocks[1].text,doc.blocks[1].text);
+  await modelReview(doc,config,async (_url,req)=>{
+    assert.equal(req.body.includes('example-test-key'),false);
+    return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(raw())}]}]});
+  });
+});

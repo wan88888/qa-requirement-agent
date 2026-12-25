@@ -5,6 +5,8 @@ import { AppError } from './review.js';
 
 export const CALLBACK_PATH = '/api/auth/feishu/callback';
 export const AUTH_COOKIE = 'clarity_feishu_login';
+export const UPDATE_RECORD_SCOPE = 'base:record:update';
+export const CREATE_RECORD_SCOPE = 'base:record:create';
 export const FEISHU_QA_SCOPES = ['mindnote:node:read', 'mindnote:node:create', 'bitable:app:readonly'];
 export const FEISHU_VISUAL_SCOPES = ['docs:document.media:download', 'board:whiteboard:node:read'];
 export const FEISHU_SCOPES = [
@@ -33,7 +35,7 @@ export function oauthConfiguration(env = process.env) {
 // Separate from reports/exports. The key is local too: this protects accidental file disclosure,
 // not a compromised OS account. File access remains restricted to this local user.
 export class TokenVault {
-  constructor(directory) { this.directory = join(directory, 'auth'); this.file = join(this.directory, 'feishu-session.enc'); this.keyFile = join(this.directory, 'session.key'); }
+  constructor(directory, filename = 'feishu-session.enc') { this.directory = join(directory, 'auth'); this.file = join(this.directory, filename); this.keyFile = join(this.directory, 'session.key'); }
   key(create = false) {
     if (create) {
       mkdirSync(this.directory, { recursive: true, mode: 0o700 }); chmodSync(this.directory, 0o700);
@@ -91,7 +93,7 @@ export class FeishuAuth {
     return Boolean(this.pending || this.completing);
   }
   canRefresh() { return Boolean(this.session?.refreshToken && this.session.refreshExpiresAt > this.now()); }
-  missingScopes() { return this.session ? this.config.scopes.filter(s => !FEISHU_VISUAL_SCOPES.includes(s) && !FEISHU_QA_SCOPES.includes(s) && !this.session.scopes.includes(s)) : []; }
+  missingScopes() { return this.session ? this.config.scopes.filter(s => s !== CREATE_RECORD_SCOPE && s !== UPDATE_RECORD_SCOPE && !FEISHU_VISUAL_SCOPES.includes(s) && !FEISHU_QA_SCOPES.includes(s) && !this.session.scopes.includes(s)) : []; }
   ready() { return Boolean(this.configured() && this.session && !this.session.invalid && !this.missingScopes().some(s => s !== 'offline_access') && (this.session.expiresAt > this.now() || this.canRefresh())); }
   status() {
     const pending = this.isAuthorizing();
@@ -100,6 +102,8 @@ export class FeishuAuth {
       expiresAt: this.session ? new Date(this.session.expiresAt).toISOString() : null,
       autoRefresh: Boolean(this.configured() && this.canRefresh() && !this.session?.invalid),
       needsReauth: Boolean(this.session && (!this.ready() || this.missingScopes().length)),
+      canUpdateRecords: [UPDATE_RECORD_SCOPE, 'bitable:app'].some(s=>this.session?.scopes.includes(s)),
+      canCreateRecords: [CREATE_RECORD_SCOPE, 'bitable:app'].some(s => this.session?.scopes.includes(s)),
       requestedScopes: this.config.scopes, missingScopes: this.missingScopes(),
       missingQaScopes: FEISHU_QA_SCOPES.filter(s => !this.session?.scopes.includes(s)),
       missingVisualScopes: FEISHU_VISUAL_SCOPES.filter(s => !this.session?.scopes.includes(s)),
@@ -107,7 +111,7 @@ export class FeishuAuth {
       error: this.lastError, setupError: this.configError(),
     };
   }
-  start(origin) {
+  start(origin, createRecords = false, updateRecords = false) {
     const error = this.configError(); if (error) throw fail(error, 'FEISHU_OAUTH_NOT_CONFIGURED');
     if (origin !== new URL(this.config.redirectUri).origin) throw fail('请从与回调地址相同的本地地址打开工作台后扫码，localhost 与 127.0.0.1 不能混用。');
     if (this.completing) throw fail('正在完成飞书授权，请稍候。');
@@ -115,7 +119,7 @@ export class FeishuAuth {
     this.generation++; this.lastError = null;
     this.pending = { state, cookieHash: digest(cookie), verifier, expiresAt: this.now() + 5 * 60_000, generation: this.generation };
     const url = new URL(AUTHORIZE_URL);
-    url.search = new URLSearchParams({ client_id: this.config.appId, response_type: 'code', redirect_uri: this.config.redirectUri, scope: this.config.scopes.join(' '), state, code_challenge: digest(verifier).toString('base64url'), code_challenge_method: 'S256', prompt: 'consent' }).toString();
+    url.search = new URLSearchParams({ client_id: this.config.appId, response_type: 'code', redirect_uri: this.config.redirectUri, scope: [...new Set([...this.config.scopes, ...(createRecords ? [CREATE_RECORD_SCOPE] : []), ...(updateRecords ? [UPDATE_RECORD_SCOPE] : [])])].join(' '), state, code_challenge: digest(verifier).toString('base64url'), code_challenge_method: 'S256', prompt: 'consent' }).toString();
     return { authorizationUrl: url.href, cookie, expiresIn: 300 };
   }
   async tokenRequest(body) {

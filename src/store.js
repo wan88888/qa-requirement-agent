@@ -11,10 +11,16 @@ export class Store {
     this.db = new DatabaseSync(path);
     chmodSync(path, 0o600);
     this.db.exec(`CREATE TABLE IF NOT EXISTS reviews (id TEXT PRIMARY KEY, request_key TEXT UNIQUE NOT NULL, request_hash TEXT NOT NULL, body TEXT NOT NULL);`);
+    this.db.exec(`CREATE TABLE IF NOT EXISTS projects (
+      id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, revision INTEGER NOT NULL DEFAULT 0, defaults TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS project_versions (
+      id TEXT PRIMARY KEY, projectId TEXT NOT NULL REFERENCES projects(id), name TEXT NOT NULL, UNIQUE(projectId, name)
+    );`);
     this.db.exec('CREATE TABLE IF NOT EXISTS qa_entities (id TEXT PRIMARY KEY, kind TEXT NOT NULL, body TEXT NOT NULL)');
   }
   hasRecords() {
-    return Boolean(this.db.prepare('SELECT EXISTS(SELECT 1 FROM reviews) OR EXISTS(SELECT 1 FROM qa_entities) AS present').get().present);
+    return Boolean(this.db.prepare('SELECT EXISTS(SELECT 1 FROM reviews) OR EXISTS(SELECT 1 FROM qa_entities) OR EXISTS(SELECT 1 FROM projects) AS present').get().present);
   }
   listEntities(kind) { return this.db.prepare('SELECT body FROM qa_entities WHERE kind = ? ORDER BY rowid DESC').all(kind).map(r => JSON.parse(r.body)); }
   entity(id) { const row = this.db.prepare('SELECT body FROM qa_entities WHERE id = ?').get(id); if (!row) throw new AppError('执行计划不存在。', 404); return JSON.parse(row.body); }
@@ -33,7 +39,13 @@ export class Store {
       return { task: JSON.parse(old.body), existing: true };
     }
     const now = new Date().toISOString();
-    const task = { id: randomUUID(), kind: input.kind || 'review', options: input.kind ? input : undefined, mode: input.mode, title: input.title || '新的需求评审', sourceType: input.sourceType, status: 'queued', stage: '等待处理', createdAt: now, updatedAt: now, events: [{ time: now, text: '任务已创建' }], source: null, report: null, publish: { status: 'idle', url: null }, error: null };
+    const task = { id: randomUUID(), kind: input.kind || 'review', options: input.kind || input.sourceType === 'feishu' ? input : undefined, mode: input.mode, title: input.title || '新的需求评审', sourceType: input.sourceType, status: 'queued', stage: '等待处理', createdAt: now, updatedAt: now, events: [{ time: now, text: '任务已创建' }], source: null, report: null, publish: { status: 'idle', url: null }, error: null };
+    if (input.projectId && input.versionId) {
+      task.projectId = input.projectId;
+      task.versionId = input.versionId;
+      if (input.url) task.sourceUrl = input.url;
+    }
+    if (input.reportFolderToken) task.reportFolderToken = input.reportFolderToken;
     this.db.prepare('INSERT INTO reviews VALUES (?, ?, ?, ?)').run(task.id, requestKey, requestHash, JSON.stringify(task));
     return { task, existing: false };
   }
@@ -42,6 +54,10 @@ export class Store {
   stage(id, status, text) { return this.change(id, task => { task.status = status; task.stage = text; task.events.push({ time: new Date().toISOString(), text }); }); }
   recover() {
     for (const task of this.list()) {
+      // Do not change completed task timestamps on an ordinary upgrade or restart.
+      if (['completed','failed'].includes(task.status) &&
+          !['creating','verifying'].includes(task.publish.status) &&
+          !task.usage?.calls?.some(call => call.status === 'started')) continue;
       for (const call of task.usage?.calls || []) if (call.status === 'started') { call.status = 'interrupted'; call.errorCode = 'SERVICE_RESTARTED'; }
       if (task.publish.status === 'creating') { task.publish.status = 'uncertain'; task.publish.error = '创建期间服务中断，结果未知。请先到飞书核实，系统不会自动重复创建。'; }
       if (task.publish.status === 'verifying') { task.publish.status = 'verify_failed'; task.publish.error = '回读期间服务中断，可重新校验已有报告。'; }
