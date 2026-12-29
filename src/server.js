@@ -1,3 +1,4 @@
+import {rememberDecision,reviseDesk,compareDocument} from './desk.js';
 import {learningView, changeLearning, importBugs, prepareLearning, combineCases, learningSettings} from './learning.js';
 import { evidenceRoute } from './evidence.js';
 import { attachRelease, selectRuns, releaseMarkdown, consolidate } from './release.js';
@@ -203,11 +204,28 @@ export function createApp({ requireLogin = true, directory = resolve(process.env
   }
   function saveReview(task,input,other,operator) {
     const before=qualitySummary(task);
-    const updated=mutateQuality(task,input,other);
+    const decision=['feedback','batch-feedback'].includes(input.action);
+    const undo=decision?rememberDecision(task,input):null;
+    const desk=['undo','edit-case','add-case','delete-case'].includes(input.action);
+    const updated=desk?reviseDesk(task,input,operator):mutateQuality(task,input,other);
+    if(undo&&!task.derivedFrom)updated.quality.undo=undo;
+    else delete updated.quality.undo;
     for(const entry of updated.quality.audit) if(entry.beforeRevision===before.revision) entry.operator=operator;
-    store.save(updated);
+    if(input.lesson){
+      if(!task.projectId||task.derivedFrom||input.action!=='feedback'||input.status==='pending')throw new AppError('请选择项目内有效审核意见。');
+      store.db.exec('BEGIN IMMEDIATE');
+      try{
+        store.save(updated);
+        const data=learningView(store,task);
+        const candidate=data.candidates.find(c=>c.source.taskId===task.id&&c.source.target===input.targetId);
+        if(!candidate)throw new AppError('该经验已处理或没有有效依据。',409);
+        const {title,content,versionId}=input.lesson;
+        changeLearning(store,task,{...candidate,title,content,versionId,revision:data.revision,action:'approve'},operator);
+        store.db.exec('COMMIT');
+      }catch(error){store.db.exec('ROLLBACK');throw error;}
+    }else store.save(updated);
     const result=publicTask(updated,true);
-    if(before.pendingItems>0 || (task.kind==='review'&&!before.pendingItems&&!task.report.issues.length&&input.targetId==='summary'&&input.status==='accepted')){
+    if(decision&&(before.pendingItems>0 || (task.kind==='review'&&!before.pendingItems&&!task.report.issues.length&&input.targetId==='summary'&&input.status==='accepted'))){
       try {result.next=advance(updated,operator);}
       catch(error){result.automationError=error instanceof AppError?error.message:'自动衔接失败，请手动继续。';}
     }
@@ -382,7 +400,7 @@ export function createApp({ requireLogin = true, directory = resolve(process.env
       if(learningRoute) {
         const scope={projectId:learningRoute[1],versionId:learningRoute[2]};
         projectContext(store,scope);
-        if(req.method==='GET'&&url.searchParams.get('settings')==='1')return json(200,learningSettings(store,scope));
+        if(req.method==='GET'&&url.searchParams.get('settings')==='1')return json(200,learningSettings(store,scope,url.searchParams.get('pending')==='1'));
         if(req.method==='POST'){
           const body=await readJson(req);
           if(body?.action==='import'){
@@ -403,7 +421,7 @@ export function createApp({ requireLogin = true, directory = resolve(process.env
         }
         return await projectRoutes({ store, path, includeVersions: url.searchParams.get('versions') === '1', method: req.method, body: () => req.method==='PATCH' ? patch : readJson(req), json, allowedHosts: config.feishu.allowedHosts });
       }
-      if (path === '/api/config' && req.method === 'GET') return json(200, { version: '1.4.0', features: {defects:true,release:true}, model: publicModelConfig(config), providers: MODEL_PROVIDERS, feishu: { configured: isFeishuReady(config), mode: auth.enabled() ? 'oauth' : manual ? 'manual' : 'none', oauth: auth.status() }, dimensions: DIMENSIONS, maxDocumentChars: MAX_DOCUMENT_CHARS });
+      if (path === '/api/config' && req.method === 'GET') return json(200, { version: '1.5.0', features: {defects:true,release:true}, model: publicModelConfig(config), providers: MODEL_PROVIDERS, feishu: { configured: isFeishuReady(config), mode: auth.enabled() ? 'oauth' : manual ? 'manual' : 'none', oauth: auth.status() }, dimensions: DIMENSIONS, maxDocumentChars: MAX_DOCUMENT_CHARS });
       if (path === '/api/sample' && req.method === 'GET') return json(200, DEMO_DOCUMENT);
       const imageMatch = path.match(/^\/api\/tasks\/([a-f0-9-]{36})\/visuals\/(V\d{3,})\.png$/);
       if (imageMatch && req.method === 'GET') {
@@ -435,7 +453,7 @@ export function createApp({ requireLogin = true, directory = resolve(process.env
         if (!existing) launch(() => run(task.id, input, config));
         return json(existing ? 200 : 202, publicTask(store.get(task.id), true));
       }
-      const match = path.match(/^\/api\/tasks\/([a-f0-9-]{36})(?:\/(export|publish|issues|quality|execution|republish))?$/);
+      const match = path.match(/^\/api\/tasks\/([a-f0-9-]{36})(?:\/(export|publish|issues|quality|execution|republish|compare))?$/);
       if (match) {
         const [, id, action] = match;
         const task = store.get(id);
@@ -453,8 +471,21 @@ export function createApp({ requireLogin = true, directory = resolve(process.env
           launch(async () => { try { await publish(copy.id); } catch { /* publish persists errors */ } });
           return json(202, publicTask(store.get(copy.id), true));
         }
+        if (action==='compare'&&req.method==='POST'){
+          assertNotAuthorizing();
+          await readJson(req);
+          if(!['review','cases'].includes(task.kind)||task.sourceType!=='feishu'||task.status!=='completed'||!task.source?.url)throw new AppError('请选择已完成的飞书需求或用例。');
+          const key='compare:'+id;
+          if(imports.has(key))throw new AppError('正在对比此文档。',409);
+          const client=clientFactory();imports.add(key);
+          try{
+            const fresh=safeRequirement(await client.fetchDocument(task.source.url));
+            return json(200,compareDocument(task,fresh,store.list()));
+          }finally{imports.delete(key);await client.close();}
+        }
         if (action === 'quality' && req.method === 'PATCH') {
           const input = await readJson(req);
+          if(!input||typeof input!=='object'||Array.isArray(input))throw new AppError('请提交有效审核内容。');
           const current = store.get(id);
           const other = input.action === 'import-baseline' ? store.get(input.sourceTaskId) : null;
           if (other && other.projectId !== current.projectId) throw new AppError('只能复用同一项目的需求基线。');
@@ -554,6 +585,21 @@ export function createApp({ requireLogin = true, directory = resolve(process.env
           return res.end(format === 'markdown' ? executionMarkdown(r) : JSON.stringify(format === 'template' ? { rows: r.cases.map(c => ({ caseId: c.id, status: 'not_run', actual: '', evidence: '', tester: '', bugIds: [] })) } : { ...r, summary: executionSummary(r) }, null, 2));
         }
       }
+      if(path==='/api/qa/check-table'&&req.method==='POST'){
+        assertNotAuthorizing();
+        const body=await readJson(req);
+        const url=parseResourceUrl(body?.url,['base','wiki'],config.feishu.allowedHosts);
+        if(!url.tableId)throw new AppError('请指定数据表。');
+        const client=clientFactory();
+        try{
+          const api=qaFactory(client);
+          const base=await api.base(url.url,url.tableId);
+          if(!base.fields.some(f=>f.field_name===body.field&&[1,3].includes(f.type)))throw new AppError('请检查状态字段。');
+          const result=await api.request('bitable/v1/apps/'+encodeURIComponent(base.token)+'/tables/'+encodeURIComponent(base.tableId)+'/records/search?page_size=1',{field_names:[body.field]});
+          if(!Array.isArray(result.items))throw new AppError('未能验证记录读取权限。',502);
+          return json(200,{visible:result.items.length>0});
+        }finally{await client.close();}
+      }
       if (path === '/api/qa/base-schema' && req.method === 'POST') {
         assertNotAuthorizing();
         const body = await readJson(req), client = clientFactory();
@@ -569,7 +615,7 @@ export function createApp({ requireLogin = true, directory = resolve(process.env
         finally { await client.close(); }
       }
       if (req.method === 'GET') {
-        const assets = { '/learning.js':['learning.js','text/javascript'], '/execution.js':['execution.js','text/javascript'], '/flow.js':['flow.js','text/javascript'], '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/workspace.js': ['workspace.js', 'text/javascript'], '/overview.js': ['overview.js','text/javascript'], '/projects.js': ['projects.js', 'text/javascript'], '/styles.css': ['styles.css', 'text/css'], '/favicon.svg': ['favicon.svg', 'image/svg+xml'] };
+        const assets = { '/center.js':['center.js','text/javascript'], '/desk.js':['desk.js','text/javascript'], '/wizard.js':['wizard.js','text/javascript'], '/desk.css':['desk.css','text/css'], '/learning.js':['learning.js','text/javascript'], '/execution.js':['execution.js','text/javascript'], '/flow.js':['flow.js','text/javascript'], '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/workspace.js': ['workspace.js', 'text/javascript'], '/overview.js': ['overview.js','text/javascript'], '/projects.js': ['projects.js', 'text/javascript'], '/styles.css': ['styles.css', 'text/css'], '/favicon.svg': ['favicon.svg', 'image/svg+xml'] };
         if (assets[path]) { const [file, type] = assets[path]; res.setHeader('Content-Type', `${type}; charset=utf-8`); return res.end(await readFile(join(root, 'public', file))); }
       }
       throw new AppError('页面或接口不存在。', 404, 'NOT_FOUND');

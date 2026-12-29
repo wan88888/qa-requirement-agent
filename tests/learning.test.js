@@ -25,7 +25,10 @@ async function fixture(t) {
       return {summary:'人工核实',issues:['保留规则','续费信息'].map(title=>({title,category:'risk',dimension:'技术风险',priority:'P1',description:'待核实',impact:'信息丢失',suggestion:'补充',quote:control.quote,evidenceType:'inference',confidence:0.8}))};
     },
     caseGenerator:async(s,config)=>{control.seen.push(config.projectMemory);return {cases:structuredClone(control.cases),summary:'用例',limitations:[]};},
-    qaFactory:()=>({bugs:async input=>{
+    qaFactory:()=>({
+      base:async()=>({tableId:'tblTest',token:'mock',fields:[{field_name:'状态',type:3}]}),
+      request:async(path,body)=>{control.calls.push({path,body});return {items:[{record_id:'private',fields:{状态:'待处理'}}]};},
+      bugs:async input=>{
       control.calls.push(input);
       if(control.beforeRead)await control.beforeRead();
       return {...input,title:'报告',scanned:control.bugs.length,records:control.bugs,fetchedAt:new Date().toISOString(),fingerprint:'test',blocks:[]};
@@ -227,4 +230,80 @@ test('撤回旧候选后可确认同名新结论，修订依据只包含变化�
   const out=await b.task();
   assert.equal(out.learning.knowledge.length,1);
   assert.match(out.learning.knowledge[0].content,/已明确/);
+});
+
+test('行内修改和记忆确认原子提交，撤销还原正文、审核状态及经验有效性',async t=>{
+  const {a,b,other,api,patch}=await fixture(t);
+  const initial=await a.task();
+  const issue=initial.report.issues[0];
+  const change={status:'modified',targetId:issue.id,patch:{suggestion:'补充续费宽限期'},note:'已核实原文'};
+  await patch(initial,{...change,lesson:{...rule,versionId:other.versionId}},404);
+  assert.equal((await api('/tasks/'+initial.id)).quality.revision,0);
+  const edited=await patch(initial,{...change,lesson:rule});
+  assert.equal(edited.report.issues[0].suggestion,change.patch.suggestion);
+  assert.equal((await b.task()).learning.knowledge.length,1);
+  await patch(initial,{action:'undo'},409);
+  const undone=await patch(edited,{action:'undo'});
+  assert.equal(undone.report.issues[0].suggestion,issue.suggestion);
+  assert.equal(undone.qualitySummary.pendingItems,2);
+  assert.equal(undone.quality.audit.at(-1).operator.id,'local');
+  assert.equal((await b.task()).learning.knowledge.length,0);
+  await patch(undone,{action:'undo'},409);
+});
+
+test('退回、草稿增删改和重新采纳不会改变已建计划，删除不复用编号',async t=>{
+  const {a,patch,api}=await fixture(t);
+  const suite=await a.task('cases');
+  const approved=await patch(suite,{targetId:'TC001'});
+  const plan=await api('/runs',{taskId:suite.id,qualityRevision:1,environment:'模拟',owner:'QA',build:'1'},201);
+  const edit={action:'edit-case',targetId:'TC001',draft:{...c,title:'审核前修订'}};
+  await patch(approved,edit,409);
+  const pending=await patch(approved,{targetId:'TC001',status:'pending'});
+  await patch(pending,{action:'add-case',targetId:'TC001',draft:c},400);
+  await patch(pending,{...edit,draft:{...c,id:'伪造'}},400);
+  await patch(pending,{action:'delete-case',targetId:'TC001'},400);
+  const updated=await patch(pending,edit);
+  assert.equal(updated.report.cases[0].manual,true);
+  assert.equal(updated.report.cases[0].title,edit.draft.title);
+  assert.equal(updated.generatedReport.cases[0].title,c.title);
+  const plus=await patch(updated,{action:'add-case',draft:{...c,quote:'未定位原句'}});
+  assert.equal(plus.report.cases[1].evidence,'unverified');
+  const fixed=await patch(plus,{action:'edit-case',targetId:'TC002',draft:{...c,assumptions:plus.report.cases[1].assumptions}});
+  assert.equal(fixed.report.cases[1].needsConfirmation,false);
+  assert.deepEqual(fixed.report.cases[1].assumptions,[]);
+  const deleted=await patch(fixed,{action:'delete-case',targetId:'TC002'});
+  const final=await patch(deleted,{action:'add-case',draft:c});
+  assert.deepEqual(final.report.cases.map(c=>c.id),['TC001','TC003']);
+  const batch=await patch(final,{action:'batch-feedback',targetIds:['TC001','TC003']});
+  assert.equal(batch.qualitySummary.adoptedItems,2);
+  const metrics=(await a.read()).metrics[1];
+  assert.equal(metrics.reviewed,0);assert.equal(metrics.generated,1);
+  const undone=await patch(batch,{action:'undo'});
+  assert.equal(undone.qualitySummary.pendingItems,2);
+  assert.deepEqual((await api('/runs/'+plan.id)).cases,plan.cases);
+});
+
+test('向导的只读查询只取一条状态，不向界面返回记录，错误字段和缺少表 ID 均不发起记录请求',async t=>{
+  const {api,control}=await fixture(t);
+  const path='/qa/check-table',base='https://team.feishu.cn/base/mock',url=base+'?table=tblTest';
+  await api(path,{url:base,field:'状态'},400);
+  await api(path,{url,field:'不存在'},400);
+  assert.deepEqual(await api(path,{url,field:'状态'}),{visible:true});
+  assert.deepEqual(control.calls,[{path:'bitable/v1/apps/mock/tables/tblTest/records/search?page_size=1',body:{field_names:['状态']}}]);
+});
+
+test('变更检查只读并按项目、版本、原文引用筛选受影响的用例',async t=>{
+  const {a,b,other,api,control}=await fixture(t);
+  const review=await a.task();
+  control.cases=[c,{...c,quote:'订阅到期后允许续费'}];
+  const suite=await a.task('cases');
+  await b.task('cases');await other.task('cases');
+  const compare=()=>api('/tasks/'+review.id+'/compare',{});
+  assert.equal((await compare()).changed,false);
+  control.quote='取消「'+quote+'」规则';
+  const d=await compare();
+  assert(d.changed);assert.equal(d.addedCount,1);assert.equal(d.removedCount,1);
+  assert.deepEqual(d.affected.map(i=>[i.taskId,i.id]),[[suite.id,'TC001']]);
+  assert.equal((await api('/tasks/'+review.id)).source.fingerprint,review.source.fingerprint);
+  assert.equal(control.seen.length,4);
 });

@@ -1,3 +1,6 @@
+import {createDesk} from './desk.js';
+import {connectCenter,resumeKey} from './center.js';
+import {suggestFields} from './wizard.js';
 import {createLearning} from './learning.js';
 import { trail, rollup, planChooser } from './flow.js';
 import { overview } from './overview.js';
@@ -203,10 +206,9 @@ async function loadBaseSchema(tableId = '') {
     if (!saved.version && defaults?.versionField && defaults.bugUrl===sourceUrl) saved.version=defaults.versionField;
     qaDraft.schema = data; d.tableId=data.tableId; d.mapping={}; d.confirmScope=false;
     const invalid = [];
-    for (const [key, names] of Object.entries({ version:['版本','版本号','影响版本','发现版本'], title:['标题','缺陷标题','Bug标题','问题描述'], status:['状态','缺陷状态','当前状态'], severity:['严重程度','严重级别','优先级'], module:['模块','所属模块'], description:['描述','缺陷描述','备注'] })) {
-      const wanted = previous[key] ?? (key==='version' ? saved.version || undefined : saved[key]);
-      const eligible = data.fields.filter(f=>[1,3].includes(f.type) || key==='version' && f.type===4);
-      d.mapping[key] = wanted == null ? eligible.find(f=>names.includes(f.field_name))?.field_name || '' : eligible.find(f=>wanted===f.field_name)?.field_name || '';
+    d.mapping=suggestFields(data.fields,{...saved,...previous});
+    for (const key of Object.keys(d.mapping)) {
+      const wanted = previous[key] ?? saved[key];
       if (wanted && !d.mapping[key]) invalid.push(wanted);
     }
     qaDraft.matched = !!(same && Object.entries(saved).every(([key,name])=>d.mapping[key]===name) && saved.title && saved.severity && saved.status && saved.version && d.closed.trim() && !invalid.length);
@@ -231,9 +233,9 @@ function qaReport(task) {
   const r = { ...task.report, limitations: task.report.limitations.map(l=>l.replace('用例为 AI 草稿，未执行测试；','用例为 AI 草稿，执行结果请查看对应计划。')).filter(l => !(task.execution||task.release) || !l.startsWith('没有测试执行数据，无法计算')) }, cases = task.kind === 'cases';
   return `<a class="back-link" href="#history">← 返回任务记录</a><div class="page-heading"><div><div class="eyebrow">${kindLabel(task.kind)}</div><h1>${escape(task.title)}</h1><p>${escape(r.conclusion)}</p></div><div class="report-buttons"><a class="button secondary" href="/api/tasks/${task.id}/export?format=markdown">导出 Markdown</a><a class="button secondary" href="/api/tasks/${task.id}/export?format=json">JSON</a>${task.publish.status !== 'published' ? `<button class="button primary" data-action="publish" ${task.status === 'publishing' || ['uncertain', 'creating'].includes(task.publish.status) ? 'disabled' : ''}>${task.publish.url ? '继续写入与核验' : cases ? '发布原生思维笔记' : '创建飞书云文档'}</button>` : ''}</div></div>${publishStatus(task)}${nextStep(task)}
   ${task.release?`<section class="panel qa-summary"><div class="desk-bar"><h2>执行汇总 · ${task.executions.length} 个计划</h2><button type="button" data-action="recompute" class="text-button">重新汇总 →</button></div>${rollup(task.release,escape)}${task.stale?'<p class="risk-note">执行或缺陷快照已变化，请重新汇总。</p>':''}</section>`:''}
-  ${cases && !task.publish.url ? `<details class="panel qa-summary" data-persist="publish-destination" ${!task.options?.parentUrl && !task.options?.targetMindnoteUrl?'open':''}><summary>思维笔记发布位置</summary><label class="field-label" for="publish-mode">发布方式</label><select id="publish-mode"><option value="wiki" ${!task.options?.targetMindnoteUrl ? 'selected' : ''}>在知识库节点下新建</option><option value="existing" ${task.options?.targetMindnoteUrl ? 'selected' : ''}>写入已有原生思维笔记</option></select><div id="publish-wiki-fields" ${task.options?.targetMindnoteUrl ? 'hidden' : ''}><label class="field-label" for="publish-parent">知识库父节点链接</label><input id="publish-parent" type="url" value="${escape(task.options?.parentUrl || '')}" style="width:100%"></div><div id="publish-existing-fields" ${!task.options?.targetMindnoteUrl ? 'hidden' : ''}><label class="field-label" for="publish-target">原生思维笔记链接</label><input id="publish-target" type="url" value="${escape(task.options?.targetMindnoteUrl || '')}" style="width:100%"></div><p class="field-help">已有笔记会新增独立用例分支，保留原有内容；新建笔记需要知识库父节点的创建子节点权限。</p></details>` : ''}
+  ${cases && !task.publish.url ? `<details class="panel qa-summary" data-persist="publish-destination" ><summary>思维笔记发布位置</summary><label class="field-label" for="publish-mode">发布方式</label><select id="publish-mode"><option value="wiki" ${!task.options?.targetMindnoteUrl ? 'selected' : ''}>在知识库节点下新建</option><option value="existing" ${task.options?.targetMindnoteUrl ? 'selected' : ''}>写入已有原生思维笔记</option></select><div id="publish-wiki-fields" ${task.options?.targetMindnoteUrl ? 'hidden' : ''}><label class="field-label" for="publish-parent">知识库父节点链接</label><input id="publish-parent" type="url" value="${escape(task.options?.parentUrl || '')}" style="width:100%"></div><div id="publish-existing-fields" ${!task.options?.targetMindnoteUrl ? 'hidden' : ''}><label class="field-label" for="publish-target">原生思维笔记链接</label><input id="publish-target" type="url" value="${escape(task.options?.targetMindnoteUrl || '')}" style="width:100%"></div><p class="field-help">已有笔记会新增独立用例分支，保留原有内容；新建笔记需要知识库父节点的创建子节点权限。</p></details>` : ''}
   <section class="panel qa-summary"><h2>${cases ? `${r.cases.length} 条测试用例 · ${r.cases.filter(c => c.needsConfirmation).length} 条需澄清` : `版本 ${escape(task.source.version)} · ${r.stats.total} 条缺陷`}</h2><p>${escape(r.summary)}</p>${cases ? '' : `<p>已关闭 ${r.stats.closed} · 其他状态 ${r.stats.unclosed} · 关闭定义：${r.stats.closedStatuses.map(escape).join('、')}</p><p class="field-help">读取时间：${date(task.source.fetchedAt)} · 可见记录扫描 ${task.source.scanned} 条 · 版本字段 ${escape(task.source.mapping.version)}</p>`}<details><summary>数据范围与局限</summary>${r.limitations.map(l => `<p>${escape(l)}</p>`).join('')}</details></section>
-  ${cases ? `<details class="panel qa-summary"><summary>${escape(coverageText(task.source))}</summary>${visualResources(task)}</details><section class="panel qa-summary"><h2>用例树预览</h2>${caseProgress(task)}${[...new Set(r.cases.map(c => c.module))].map(module => `<details open class="qa-module"><summary>${escape(module)}</summary>${r.cases.filter(c => c.module === module).map(c => `<details class="qa-case"><summary><span class="priority ${c.priority.toLowerCase()}">${c.priority}</span> ${c.id} · ${escape(c.title)} ${c.needsConfirmation ? '<span class="tag">待确认</span>' : ''}</summary>${c.reusedFrom?`<a class="text-button" href="#review/${c.reusedFrom.taskId}">来源用例 · ${escape(c.reusedFrom.target)}${c.regression?' · 建议回归':''} ↗</a>`:''}<p>类型：${escape(c.category)}</p><p>前置：${escape(c.preconditions)}</p><ol>${c.steps.map(s => `<li><strong>${escape(s.action)}</strong><p>预期：${escape(s.expected)}</p></li>`).join('')}</ol><p class="field-help">依据：${escape(c.quote)} · ${escape(c.location)} · ${c.evidence === 'text' ? '正文引用已定位' : '待复核'}</p><button class="text-button" data-action="focus-quality" data-target="${c.id}">审核此用例 →</button>${c.assumptions.map(a => `<p class="visual-warning">待确认：${escape(a)}</p>`).join('')}</details>`).join('')}</details>`).join('')}</section>` : `<div class="qa-field-grid">${[['byStatus', '状态分布'], ['bySeverity', '严重程度'], ['byModule', '模块分布']].map(([key, label]) => `<section class="panel qa-summary"><h2>${label}</h2>${Object.entries(r.stats[key]).map(([k, v]) => `<p>${escape(k)} <strong>${v}</strong></p>`).join('')}</section>`).join('')}</div><section class="panel qa-summary"><h2>${task.options?.statsOnly?'缺陷明细':'AI 风险分析 · 待人工确认'}</h2>${task.options?.statsOnly?'':r.risks.map(risk => `<article class="qa-case"><h3>${escape(risk.title)}</h3><p>${escape(risk.analysis)}</p><p>建议：${escape(risk.recommendation)}</p><p class="field-help">缺陷依据：${risk.recordIds.map(escape).join('、')}</p></article>`).join('') || '<p>模型未提出额外风险，不代表版本可发布。</p>'}<details><summary>缺陷快照明细</summary>${task.source.records.map(b => `<p>${escape(b.id)} · ${escape(b.title)} · ${escape(b.status)} · ${escape(b.severity)}</p>`).join('')}</details></section>`}`;
+  ${cases ? `${desk.suite(task)}<details class="panel qa-summary"><summary>执行计划与文档快照 · ${escape(coverageText(task.source))}</summary>${caseProgress(task)}${visualResources(task)}</details>` : `<div class="qa-field-grid">${[['byStatus', '状态分布'], ['bySeverity', '严重程度'], ['byModule', '模块分布']].map(([key, label]) => `<section class="panel qa-summary"><h2>${label}</h2>${Object.entries(r.stats[key]).map(([k, v]) => `<p>${escape(k)} <strong>${v}</strong></p>`).join('')}</section>`).join('')}</div><section class="panel qa-summary"><h2>${task.options?.statsOnly?'缺陷明细':'AI 风险分析 · 待人工确认'}</h2>${task.options?.statsOnly?'':r.risks.map(risk => `<article class="qa-case"><h3>${escape(risk.title)}</h3><p>${escape(risk.analysis)}</p><p>建议：${escape(risk.recommendation)}</p><p class="field-help">缺陷依据：${risk.recordIds.map(escape).join('、')}</p></article>`).join('') || '<p>模型未提出额外风险，不代表版本可发布。</p>'}<details><summary>缺陷快照明细</summary>${task.source.records.map(b => `<p>${escape(b.id)} · ${escape(b.title)} · ${escape(b.status)} · ${escape(b.severity)}</p>`).join('')}</details></section>`}`;
 }
 
 function recent(kind) {
@@ -283,9 +285,9 @@ function sourcePane(task) {
 }
 
 function issueCards(task) {
-  const issues = task.report.issues.filter(i => (state.priority === 'all' || i.priority === state.priority) && (state.category === 'all' || i.category === state.category) && `${i.title} ${i.description} ${i.suggestion}`.toLowerCase().includes(state.query.toLowerCase()));
+  const issues = task.report.issues.filter(i => (!state.pendingOnly||i.status==='pending') && (state.priority === 'all' || i.priority === state.priority) && (state.category === 'all' || i.category === state.category) && `${i.title} ${i.description} ${i.suggestion}`.toLowerCase().includes(state.query.toLowerCase()));
   if (!issues.length) return '<div class="panel no-issues">当前筛选下没有评审意见。<br><small>未发现问题不代表需求已通过人工评审。</small></div>';
-  return issues.map((issue, index) => `<details class="issue-card ${issue.status === 'dismissed' ? 'dismissed' : ''}" ${index < 2 ? 'open' : ''}><summary><div class="issue-heading"><span class="priority ${issue.priority.toLowerCase()}">${issue.priority}</span><span class="issue-name">${escape(issue.title)}<small>${issue.id}<span>·</span>${issue.dimension}<span>·</span>${categoryNames[issue.category]}</small></span><span class="issue-chevron">${icon('chevron', 17)}</span></div></summary><div class="issue-content"><div class="evidence-label"><span class="evidence-tag ${issue.evidenceType}">${icon(issue.evidenceVerified ? 'check' : 'info', 13)}${({ fact: '原文事实', inference: '推断建议', question: '待澄清' })[issue.evidenceType]}</span><span>${issue.visualLocated ? '视觉引用已定位 · 需人工复核' : issue.evidenceVerified ? '正文引用已校验' : '暂无可核验引用'}</span></div><p class="issue-description">${escape(issue.description)}</p>${issue.quote ? `<button class="evidence-quote" data-evidence="${escape(issue.sourceBlockId)}"><span>“${escape(issue.quote)}”</span><small>${icon('link', 12)} ${escape(issue.location)} ${icon('arrow', 13)}</small></button>` : '<div class="no-evidence">该判断缺少可核验引用，已降级为待澄清问题。</div>'}<div class="issue-impact"><strong>潜在影响</strong><p>${escape(issue.impact)}</p></div><div class="issue-suggestion"><span>${icon('spark', 17)}</span><div><strong>修改建议</strong><p>${escape(issue.suggestion)}</p></div></div><div class="issue-actions"><span>人工确认</span><label class="sr-only" for="status-${issue.id}">确认 ${escape(issue.title)}</label><span class="tag">${({pending:"待审核",accepted:"已采纳",dismissed:"不采纳"})[issue.status]}</span><button class="text-button" data-action="focus-quality" data-target="${issue.id}">填写审核依据</button><span class="confidence">${task.mode === 'demo' ? '本地演示规则 · 非模型评估' : `模型自评 ${Math.round(issue.confidence * 100)}% · 未校准`}</span></div></div></details>`).join('');
+  return issues.map((issue, index) => `<details data-issue="${issue.id}" class="issue-card ${issue.status === 'dismissed' ? 'dismissed' : ''}" ${index < 2 ? 'open' : ''}><summary><div class="issue-heading"><span class="priority ${issue.priority.toLowerCase()}">${issue.priority}</span><span class="issue-name">${escape(issue.title)}<small>${issue.id}<span>·</span>${issue.dimension}<span>·</span>${categoryNames[issue.category]}</small></span><span class="issue-chevron">${icon('chevron', 17)}</span></div></summary><div class="issue-content"><div class="evidence-label"><span class="evidence-tag ${issue.evidenceType}">${icon(issue.evidenceVerified ? 'check' : 'info', 13)}${({ fact: '原文事实', inference: '推断建议', question: '待澄清' })[issue.evidenceType]}</span><span>${issue.visualLocated ? '视觉引用已定位 · 需人工复核' : issue.evidenceVerified ? '正文引用已校验' : '暂无可核验引用'}</span></div><p class="issue-description">${escape(issue.description)}</p>${issue.quote ? `<button class="evidence-quote" data-evidence="${escape(issue.sourceBlockId)}"><span>“${escape(issue.quote)}”</span><small>${icon('link', 12)} ${escape(issue.location)} ${icon('arrow', 13)}</small></button>` : '<div class="no-evidence">该判断缺少可核验引用，已降级为待澄清问题。</div>'}<div class="issue-impact"><strong>潜在影响</strong><p>${escape(issue.impact)}</p></div><div class="issue-suggestion"><span>${icon('spark', 17)}</span><div><strong>修改建议</strong><p>${escape(issue.suggestion)}</p></div></div>${desk.controls(task,issue)}</div></details>`).join('');
 }
 
 function publishStatus(task) {
@@ -330,7 +332,7 @@ function reportPage(task) {
   <section class="report-summary"><div class="conclusion"><span class="summary-eyebrow">总体结论</span><h2>${r.conclusion}</h2><p>${escape(r.summary)}</p><div class="validation-line">${icon('shield', 15)} ${r.validation.verified} 条正文引用已核验 <span>·</span> ${r.validation.visual || 0} 条视觉引用待复核 <span>·</span> ${r.validation.downgraded} 条降级为待澄清 <span>·</span> 意见需人工确认</div></div><div class="report-counts">${[['P0', '关键问题'], ['P1', '重要问题'], ['P2', '优化与澄清']].map(([p, label]) => `<button class="report-count ${p.toLowerCase()} ${state.priority === p ? 'chosen' : ''}" data-priority="${p}"><span>${p} ${label}</span><strong>${r.counts[p]}</strong><small>条评审意见</small></button>`).join('')}</div></section>
   ${task.source.unsupported.length ? `<div class="inline-notice">${icon('info', 16)} ${task.source.unsupported.map(escape).join('；')}。请按下方资源清单确认实际覆盖范围。</div>` : ''}
   ${visualResources(task)}
-  <div class="results-grid"><section class="issue-list"><div class="issues-heading"><h2>评审意见 <span class="count-tag">${r.issues.length}</span></h2><div class="input-icon issue-search">${icon('search', 16)}<input id="issue-search" aria-label="搜索评审意见" placeholder="搜索问题…" value="${escape(state.query)}"></div></div><div class="filter-bar"><div class="priority-tabs" aria-label="优先级筛选">${['all', 'P0', 'P1', 'P2'].map(p => `<button class="${state.priority === p ? 'selected' : ''}" data-priority="${p}">${p === 'all' ? '全部意见' : p}</button>`).join('')}</div><select id="category-filter" aria-label="问题类型筛选"><option value="all">所有类型</option>${Object.entries(categoryNames).map(([value, name]) => `<option value="${value}" ${state.category === value ? 'selected' : ''}>${name}</option>`).join('')}</select></div><div id="issue-cards">${issueCards(task)}</div><div class="report-end">${icon('shield', 16)} AI 和规则帮助发现问题，业务决策由团队确认。</div></section>${sourcePane(task)}</div>`;
+  <div class="results-grid"><section class="issue-list"><div class="issues-heading"><h2>评审意见 <span class="count-tag">${r.issues.length}</span></h2><div class="input-icon issue-search">${icon('search', 16)}<input id="issue-search" aria-label="搜索评审意见" placeholder="搜索问题…" value="${escape(state.query)}"></div></div><div class="v-actions v-review-tools"><label class="checkbox-label"><input type="checkbox" id="pending-only" ${state.pendingOnly?'checked':''}>只看待审核</label>${desk.undo(task)}</div><div class="filter-bar"><div class="priority-tabs" aria-label="优先级筛选">${['all', 'P0', 'P1', 'P2'].map(p => `<button class="${state.priority === p ? 'selected' : ''}" data-priority="${p}">${p === 'all' ? '全部意见' : p}</button>`).join('')}</div><select id="category-filter" aria-label="问题类型筛选"><option value="all">所有类型</option>${Object.entries(categoryNames).map(([value, name]) => `<option value="${value}" ${state.category === value ? 'selected' : ''}>${name}</option>`).join('')}</select></div><div id="issue-cards">${issueCards(task)}</div><div class="report-end">${icon('shield', 16)} AI 和规则帮助发现问题，业务决策由团队确认。</div></section>${sourcePane(task)}</div>`;
 }
 
 function standards() {
@@ -438,7 +440,9 @@ function settings() {
 const learning=createLearning({state,api,escape,toast,render,date,link});
 const workspace = createWorkspace({ api, state, escape, render, navigate, toast });
 
-const projects = createProjects({ api, escape, navigate, render, toast, onUpdate:project=>Object.assign(state.projects.find(p=>p.id===project.id),project) });
+const desk=createDesk({state,e:escape,api,toast,render,follow:workspace.follow});
+connectCenter({state,e:escape,api,again:t=>{retryTask={...t,kind:'review'};navigate(link('home'));}});
+const projects = createProjects({ state,api, escape, navigate, render, toast, onUpdate:project=>Object.assign(state.projects.find(p=>p.id===project.id),project) });
 
 function initializeDrafts(scope, page, from) {
   qaDraft = newDrafts();
@@ -514,6 +518,7 @@ function render() {
   document.querySelectorAll('details[data-persist]').forEach(el => { if (open.has(el.dataset.persist)) el.open = open.get(el.dataset.persist); });
   render.lastRoute = path;
   if(page.startsWith('run/'))workspace.restore();
+  if(state.selected?.kind==='cases')desk.restore();
   if(page==='bugs')void previewRelease();
 }
 
@@ -590,11 +595,14 @@ async function loadRoute() {
       }
     }
     if (generation !== routeGeneration) return;
-    const memory=scope&&['learning','home','cases','bugs'].includes(page)
-      ?await api('/learning/'+scope.project.id+'/'+scope.version.id+(page==='learning'?'':'?settings=1')):null;
+    const memory=scope&&['overview','learning','home','cases','bugs'].includes(page)
+      ?await api('/learning/'+scope.project.id+'/'+scope.version.id+(page==='learning'?'':page==='overview'?'?settings=1&pending=1':'?settings=1')):null;
     if (generation !== routeGeneration) return;
     state.learning=memory;
     if(page==='learning'&&state.scope?.project.id!==scope?.project.id)learning.setTab('entries');
+    if(page==='learning'&&sessionStorage.getItem('qa-candidates')===path){
+      learning.setTab('candidates');sessionStorage.removeItem('qa-candidates');
+    }
     if (projectPath.test(path)) await projects.load(path);
     if (generation !== routeGeneration) return;
     if (page!=='projects' || scope) remember(scope);
@@ -603,7 +611,8 @@ async function loadRoute() {
     const inScope = item=>!scope || (item.projectId===scope.project.id && item.versionId===scope.version.id);
     state.tasks=allTasks.filter(inScope);
     state.runs=allRuns.filter(inScope);
-    workspace.load(run);
+    workspace.load(run);desk.load();state.pendingOnly=false;
+    if(scope&&(selected||run))localStorage.setItem(resumeKey(scope),path);
     state.priority = 'all'; state.category = 'all'; state.query = ''; state.historyQuery=''; state.evidence = null;
     if (['home','cases','bugs','runs'].includes(page)) initializeDrafts(scope,page,from);
     state.loadedPath = path;
@@ -669,6 +678,27 @@ async function submit(input) {
   const generation = routeGeneration;
   if (state.scope) Object.assign(input, {projectRevision:state.scope.project.revision,projectId:state.scope.project.id, versionId:state.scope.version.id});
   if (state.busy) return;
+  if(input.kind!=='bugs'&&input.url){
+    const canonical=value=>{try{const u=new URL(value);return u.origin+u.pathname.replace(/\/$/,'');}catch{return '';}};
+    const prior=state.tasks.find(t=>!t.derivedFrom&&t.projectId===input.projectId&&t.versionId===input.versionId&&t.kind===(input.kind||'review')&&t.status!=='failed'&&canonical(t.sourceUrl)===canonical(input.url));
+    if(prior){
+      const dialog=document.createElement('dialog');
+      dialog.className='defect-dialog qa-summary v-dialog';
+      dialog.innerHTML=`<h2>已有同一文档的${input.kind==='cases'?'测试用例':'需求评审'}</h2>
+        <p>${escape(prior.title)} · ${date(prior.createdAt)} · ${statusNames[prior.status]}</p>
+        <p>可打开已有结果，重新生成会再次调用模型。</p><div class="v-actions">
+        <a class="button primary" href="#review/${prior.id}">打开已有任务</a>
+        ${prior.status==='completed'?'<button class="text-button" value="new">仍要重新生成</button>':''}
+        <button class="text-button" value="cancel">取消</button></div>`;
+      document.querySelector('main').append(dialog);
+      const choice=await new Promise(resolve=>{
+        dialog.onclose=()=>{resolve(dialog.returnValue);dialog.remove();};
+        dialog.onclick=ev=>{if(ev.target.tagName==='BUTTON')dialog.close(ev.target.value);else if(ev.target.tagName==='A')dialog.close();};
+        dialog.showModal();
+      });
+      if(choice!=='new'||generation!==routeGeneration)return;
+    }
+  }
   state.busy = true; state.error = ''; render();
   try {
     const task = await api('/tasks', { method: 'POST', headers: { 'Idempotency-Key': crypto.randomUUID() }, body: JSON.stringify(input) });
@@ -732,6 +762,7 @@ document.addEventListener('input', event => {
 });
 document.addEventListener('change', async event => {
   const el = event.target;
+  if(el.id==='pending-only'){state.pendingOnly=el.checked;render();return;}
   if (el.id==='scope-project') return switchScope(el.value);
   if (el.id==='scope-version') return switchScope(state.scope.project.id,el.value);
   if (el.closest('#qa-form')) {
@@ -774,6 +805,8 @@ document.addEventListener('change', async event => {
   }
 });
 document.addEventListener('click', async event => {
+  const candidate=event.target.closest('[data-candidates]');
+  if(candidate)sessionStorage.setItem('qa-candidates',candidate.hash.slice(1));
   const focus=event.target.closest('[data-focus-list]');
   if(focus)sessionStorage.setItem('qa-focus:'+focus.hash.split('/')[1],focus.dataset.focusList);
   if(event.target.closest('[data-plan-all]')){
@@ -793,6 +826,13 @@ document.addEventListener('click', async event => {
   try {
     switch (el.dataset.action) {
       case 'focus-quality': {
+        if(!el.dataset.target&&$('.v-suite')){desk.focusPending();break;}
+        if(!el.dataset.target&&state.selected.report.issues?.length){
+          Object.assign(state,{priority:'all',category:'all',query:'',pendingOnly:state.selected.qualitySummary.pendingItems>0});
+          render();
+          const first=$('[data-issue]');
+          if(first){first.open=true;first.scrollIntoView({block:'start'});break;}
+        }
         const feedback = $('[data-persist="feedback"]');
         feedback.open=true;
         const target = el.dataset.target ? document.querySelector('[data-persist="feedback-'+el.dataset.target+'"]') : feedback;

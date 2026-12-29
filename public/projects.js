@@ -1,10 +1,12 @@
+import {createWizard} from './wizard.js';
 const projectRoute = /^projects(?:\/[A-Za-z0-9_-]+){0,2}$/;
 const taskStates = {
   queued: '排队中', reading: '读取中', reviewing: '分析中', validating: '核验中',
   publishing: '发布中', completed: '已完成', failed: '未完成',
 };
 
-export function createProjects({ api, escape: e, navigate, render, toast, onUpdate }) {
+export function createProjects({ state,api, escape: e, navigate, render, toast, onUpdate }) {
+  const wizard=createWizard({api,e,state});
   let loadedPath, data, sequence = 0;
 
   async function load(path) {
@@ -29,15 +31,18 @@ export function createProjects({ api, escape: e, navigate, render, toast, onUpda
     const toggle=(name,label)=>`<label class="checkbox-label"><input type="checkbox" name="${name}" ${defaults[name]?'checked':''}>${label}</label>`;
     const mode = defaults.targetMindnoteUrl ? 'existing' : defaults.parentUrl ? 'wiki' : '';
     return `<form data-project-form="project" data-id="${e(project?.id || '')}" data-revision="${e(project?.revision ?? '')}">
+      ${wizard.tabs()}<section data-stage="0">
       ${input('name', '项目名称', project?.name || '', 'text', true)}
-      <details class="workspace-item"><summary>项目默认设置（可选）</summary>
+      <p class="field-help">飞书数据源和自动化均可选，稍后可在项目设置中调整。</p></section>
+      <section data-stage="1" hidden>
         ${input('bugUrl', 'BugList 多维表格链接', defaults.bugUrl, 'url')}
+        ${wizard.controls()}
         <div class="qa-field-grid">
           ${input('versionField', '版本字段', defaults.versionField)}
           ${input('closedStatuses', '已关闭状态（多个用逗号分隔）', (defaults.closedStatuses || []).join('，'))}
         </div>
         ${input('retestStatuses', '待复测状态（多个用逗号分隔，已关闭状态自动纳入）', (defaults.retestStatuses || ['已修复','待验证','待验收','待复测']).join('，'))}
-        ${defaults.fields && Object.keys(defaults.fields).length ? `<p class="field-help">已保存字段 · ${Object.values(defaults.fields).filter(Boolean).map(e).join(' / ')}。可在版本报告中调整。</p>`:''}
+        ${defaults.fields && Object.keys(defaults.fields).length ? `<p class="field-help" data-saved-fields>已保存字段 · ${Object.values(defaults.fields).filter(Boolean).map(e).join(' / ')}</p>`:''}
         <label class="field-label">用例默认发布位置
           <select name="destinationMode">
             <option value="" ${!mode ? 'selected' : ''}>发布前选择</option>
@@ -50,8 +55,8 @@ export function createProjects({ api, escape: e, navigate, render, toast, onUpda
           ${input('targetMindnoteUrl', '原生思维笔记链接', defaults.targetMindnoteUrl, 'url')}</div>
         ${input('reportFolder', '报告目录（飞书文件夹链接或目录 token）', defaults.reportFolderToken)}
         <p class="field-help">留空使用飞书默认位置。</p>
-      </details>
-      <details class="workspace-item"><summary>流程自动化与执行默认值</summary>
+      </section>
+      <section data-stage="2" hidden>
         <div class="automation">
           ${toggle('autoCases','评审意见全部处理后生成用例（会调用模型）')}
           ${toggle('autoPlan','用例审核完毕后，自动为已采纳项建计划')}
@@ -67,8 +72,10 @@ export function createProjects({ api, escape: e, navigate, render, toast, onUpda
           <p class="field-help">状态需与飞书一致。后台只读，复测后需确认才会写回。</p>
           <div class="qa-field-grid">${input('minPassRate','最低通过率（%）',defaults.minPassRate??100,'number')}${input('maxOpen','未关闭缺陷上限',defaults.maxOpen??0,'number')}</div>
         </div>
-      </details>
-      <button class="button primary" type="submit">${project ? '保存项目设置' : '创建项目'}</button>
+      </section>
+      <div class="v-actions"><button type="button" class="text-button" data-prev hidden>上一步</button>
+      <button type="button" class="button secondary" data-next>下一步</button>
+      <button class="button primary" type="submit" ${project?'':'hidden'}>${project ? '保存项目设置' : '创建项目'}</button></div>
       <p role="alert" hidden></p>
     </form>`;
   }
@@ -146,6 +153,10 @@ export function createProjects({ api, escape: e, navigate, render, toast, onUpda
       input.required = selected;
     }
   }
+  document.addEventListener('click',event=>{
+    const f=event.target.closest('[data-project-form="project"]');
+    if(f)wizard.init(f,data?.project?.defaults||{});
+  },true);
   document.addEventListener('change', event => {
     const el = event.target;
     if (el.name === 'destinationMode' && el.form?.dataset.projectForm === 'project') updateDestination(el.form);
@@ -154,6 +165,7 @@ export function createProjects({ api, escape: e, navigate, render, toast, onUpda
     const form = event.target;
     if (!form.dataset.projectForm) return;
     event.preventDefault();
+    if(form.dataset.projectForm==='project'&&!form.dataset.id&&Number(form.dataset.pageIndex||0)<2){form.querySelector('[data-next]').click();return;}
     const submit = form.querySelector('[type="submit"]');
     if (submit.disabled) return;
     submit.disabled = true;
@@ -180,6 +192,14 @@ export function createProjects({ api, escape: e, navigate, render, toast, onUpda
         for(const k of ['autoCases','autoPlan','autoSync']) body.defaults[k]=d[k]==='on';
         for(const k of ['environment','build','owner','initialStatus','closeStatus','reopenStatus']) body.defaults[k]=d[k].trim();
         for(const k of ['minPassRate','maxOpen','syncMinutes']) body.defaults[k]=d[k]===''?null:Number(d[k]);
+        if(form.schema){
+          const {version,...fields}=wizard.values(form);
+          if(!form.schema.tableId||!version||!fields.title||!fields.status||!fields.severity){
+            wizard.page(form,1);throw new Error('请选择数据表并补齐版本、标题、状态、严重程度。');
+          }
+          body.defaults.fields=fields;
+          body.defaults.versionField=version;
+        }
         if (projectId) body.revision = Number(form.dataset.revision);
       }
       const result = await api(endpoint, { method: !isVersion && projectId ? 'PATCH' : 'POST', body: JSON.stringify(body) });

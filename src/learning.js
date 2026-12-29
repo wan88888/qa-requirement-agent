@@ -108,7 +108,7 @@ function defectInsights({tasks,runs},book) {
 
 // A substring can survive a changed rule, e.g. “取消「…」”. Check the
 // enclosing sentence too. Skip ambiguous matches rather than choosing a section.
-function citationContext(quote,source) {
+export function citationContext(quote,source) {
   const block=caseEvidence(quote,source);
   if(!block||block.kind==='visual')return null;
   const q=quote.trim();
@@ -152,14 +152,14 @@ function measurements({all,versions}) {
       const q=qualityOf(t);
       for(const item of t.report.issues||t.report.cases||[]) {
         const f=q.feedback[item.id];
-        if(!f||f.status==='pending'||item.reusedFrom)continue;
+        if(!f||f.status==='pending'||item.reusedFrom||item.manual)continue;
         row.reviewed++; row[f.status]++;
         if(t.kind==='review'){row.issues++;if(f.falsePositive&&f.status==='dismissed')row.errors++;}
       }
       if(t.kind==='cases'){
         const s=qualitySummary(t);
         if(q.baselineComplete){row.coverageBase+=s.confirmedRequirements;row.covered+=s.coveredRequirements;}
-        row.generated+=t.learning?.generated??t.report.cases.length;
+        row.generated+=t.learning?.generated??t.generatedReport?.cases?.length??t.report.cases.length;
         row.reused+=t.learning?.reused||0;row.duplicates+=t.learning?.duplicates||0;
       }
     }
@@ -341,7 +341,12 @@ export function combineCases(raw,source,learning,normalize) {
   return report;
 }
 
-export function learningSettings(store,scope) {
+export function learningSettings(store,scope,withPending=false) {
+  if(withPending){
+    const {book,entries,candidates}=projectData(store,scope.projectId);
+    const active=entries.filter(e=>!e.obsolete&&e.status==='active'&&(!e.versionId||e.versionId===scope.versionId));
+    return {reuse:book.reuse,pending:candidates.length,active:active.length};
+  }
   const book=readBook(store,scope.projectId);
   const entries=book.entries.filter(e=>e.status==='active'&&(!e.versionId||e.versionId===scope.versionId));
   const latest=entries.some(e=>e.source?.taskId)?new Set(feedbackCandidates(history(store,scope.projectId).tasks).map(c=>c.key)):null;

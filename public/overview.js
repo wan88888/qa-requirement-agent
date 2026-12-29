@@ -1,3 +1,4 @@
+import {center,resume} from './center.js';
 const sameScope = (a, b) => a.projectId === b.projectId && a.versionId === b.versionId;
 const percent = (a,b) => b ? (100*a/b).toFixed(1).replace(/\.0$/, '') + '%' : '—';
 const stages = [
@@ -85,7 +86,10 @@ export function overview(state, {escape:e,icon,link,date}) {
   const {scope,runs,tasks} = state;
   const m = summarize(tasks, runs);
   const snapshot=scope && qualityBoard(tasks,runs,scope);
-  const latest = m.reports[0];
+  const urgent=new Set([...m.reviews,...m.suites].filter(t=>t.qualitySummary.pendingP0).map(t=>'review/'+t.id));
+  const rank=x=>/待核实|同步异常/.test(x.label)?0:urgent.has(x.to)?1:/待复测/.test(x.label)?2:/阻塞|失败/.test(x.label)?3:4;
+  if(scope&&state.learning?.pending)m.todo.push({title:'项目经验',label:state.learning.pending+' 条候选待确认',action:'去确认',to:'learning'});
+  m.todo.sort((a,b)=>rank(a)-rank(b));
   const pendingCases=m.suites.reduce((n,t)=>n+t.qualitySummary.pendingItems,0);
   const reviews=[...m.reviews,...m.suites].find(t=>t.qualitySummary.pendingItems);
   const remaining=runs.reduce((n,r)=>n+r.summary.not_run,0);
@@ -95,7 +99,7 @@ export function overview(state, {escape:e,icon,link,date}) {
     ['待审核',m.pending+pendingCases,m.pending+' 条意见 · '+pendingCases+' 条用例',reviews?'review/'+reviews.id:'history'],
     ['待执行',remaining,'已执行 '+m.executed+' / '+m.planned,runTo(r=>r.summary.not_run),'not_run'],
     ['待复测',retests,'按关联缺陷状态更新',runTo(r=>r.defectInfo?.retest.length),'retest'],
-    ['阻塞',m.blocked,m.failed+' 条失败 · 通过率 '+m.rate,runTo(r=>r.summary.blocked),'blocked']
+    ...(scope?[['未关闭缺陷',snapshot?.stats?.unclosed??'—',snapshot?.stats?'高风险 '+snapshot.stats.openCritical+' · 阻塞 '+m.blocked+' 条':'尚无缺陷快照',snapshot?.to||'bugs']]:[['阻塞',m.blocked,m.failed+' 条失败 · 通过率 '+m.rate,runTo(r=>r.summary.blocked),'blocked']])
   ];
   const groups = [tasks.filter(t=>t.kind==='review'),tasks.filter(t=>t.kind==='cases'),runs,tasks.filter(t=>t.kind==='bugs')];
   const row = (item,isRun) => {
@@ -105,14 +109,17 @@ export function overview(state, {escape:e,icon,link,date}) {
     return `<a class="activity" href="#${isRun?'run':'review'}/${item.id}"><span>${e(item.title)}</span><small>${e(status)}${!isRun?' · '+date(item.createdAt):''}</small>${icon('chevron',15)}</a>`;
   };
   return `<div class="page-heading"><h1>${scope?'我的工作台':'全部项目'}</h1>
-    <a class="button primary" href="#${link('home')}">${icon('plus',16)} 新建评审</a></div>
+    <a class="button primary" href="#${link('home')}">${icon('plus',16)} 新建需求</a></div>
     ${!scope ? `<section class="scope-hint"><span>${icon('layers',18)} ${state.projects.length?'当前展示全部记录，选择版本可复用项目设置。':'创建项目和版本，统一管理需求、用例与报告。'}</span><a class="text-button" href="#projects">${state.projects.length?'管理项目':'创建项目'} →</a></section>` : ''}
     <div class="quality-grid">${cards.map(([label,value,hint,to,focus])=>`<a ${focus&&to.startsWith('run/')?`data-focus-list="${focus}"`:''} href="#${link(to)}"><span>${label}</span><strong>${value}</strong><small>${hint}</small></a>`).join('')}</div>
 
-    <section class="panel agenda"><div class="page-heading"><h2>待办 <span class="count-tag">${m.todo.length}</span></h2>
+    ${scope?resume(state,e):''}
+    ${scope&&m.blocked?`<a class="text-button" data-focus-list="blocked" href="#${runTo(r=>r.summary.blocked)}">${m.blocked} 条执行阻塞 · 去处理 →</a>`:''}
+    <section class="panel agenda"><div class="page-heading"><h2>优先处理 <span class="count-tag">${m.todo.length}</span></h2>
       ${m.planned && !scope?`<span>已执行 ${m.executed} / ${m.planned} · 通过率按通过和失败计算</span>`:''}</div>
-      ${m.todo.length ? m.todo.map(({to,title,label,action},i) => `${i===4?'<details><summary>其余 '+(m.todo.length-4)+' 项</summary>':''}<a class="todo-row" href="#${link(to)}"><span>${e(label)}</span><strong>${e(title)}</strong><b>${action} →</b></a>`).join('')+(m.todo.length>4?'</details>':'') : '<p>暂无待办</p>'}</section>
-    ${scope && (m.planned || snapshot)?board(m,snapshot,runs,e,date):''}
+      ${m.todo.length ? m.todo.map(({to,title,label,action},i) => `${i===4?'<details><summary>其余 '+(m.todo.length-4)+' 项</summary>':''}<a class="todo-row" ${to==='learning'?'data-candidates':''} ${label.includes('待复测')?'data-focus-list="retest"':''} href="#${link(to)}"><span>${urgent.has(to)?'<b class="risk-note">P0 </b>':''}${e(label)}</span><strong>${e(title)}</strong><b>${action} →</b></a>`).join('')+(m.todo.length>4?'</details>':'') : '<p>暂无待办</p>'}</section>
+    ${scope?center(state,e,date):''}
+    ${scope && (m.planned || snapshot)?'<details class="stage-details" data-persist="board"><summary>执行与缺陷分布</summary>'+board(m,snapshot,runs,e,date)+'</details>':''}
     <details class="stage-details" data-persist="recent-stages"><summary>各阶段记录</summary><div class="stage-grid">${stages.map(([to,title,glyph],i)=>`<section class="panel stage">
       <div class="page-heading"><h2>${icon(glyph,18)} ${title} <span class="count-tag">${groups[i].length}</span></h2><a href="#${link(to)}" class="text-button">${['发起评审','生成用例','执行计划','生成报告'][i]} →</a></div>
       ${groups[i].slice(0,3).map(t=>row(t,i===2)).join('')||'<p>暂无记录</p>'}
