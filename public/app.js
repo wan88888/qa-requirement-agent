@@ -1,3 +1,4 @@
+import {createLearning} from './learning.js';
 import { trail, rollup, planChooser } from './flow.js';
 import { overview } from './overview.js';
 import { createProjects } from './projects.js';
@@ -5,6 +6,7 @@ import { createWorkspace } from './workspace.js';
 const $ = selector => document.querySelector(selector);
 const escape = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const icons = {
+  book:'<path d="M12 6c-2-2-6-3-10-2v15c4-1 8 0 10 2 2-2 6-3 10-2V4c-4-1-8 0-10 2Zm0 0v15"/>',
   check: '<path d="m5 12 4 4L19 6"/>', grid: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
   history: '<path d="M3 11a9 9 0 1 1 2.7 7M3 4v7h7M12 7v5l3 2"/>', rules: '<path d="M8 3h8v4H8zM8 5H5v16h14V5h-3M8 12h8M8 16h5"/>', settings: '<path d="M4 7h16M4 17h16"/><circle cx="8" cy="7" r="3"/><circle cx="16" cy="17" r="3"/>',
   link: '<path d="m10 13 4-4M8 16l-1 1a4 4 0 0 1-6-6l5-5a4 4 0 0 1 6 0m0 4a4 4 0 0 1 6 0l-5 5a4 4 0 0 1-6 0" transform="translate(2 1)"/>',
@@ -33,13 +35,13 @@ function toast(message) {
 }
 function route() { return location.hash.slice(1) || 'overview'; }
 function navigate(to) { if (route() === to) render(); else location.hash = to; }
-const scopedForm = /^(overview|home|cases|bugs|runs|history|costs)\/([a-f0-9-]{36})\/([a-f0-9-]{36})$/;
+const scopedForm = /^(overview|home|cases|bugs|runs|history|learning|costs)\/([a-f0-9-]{36})\/([a-f0-9-]{36})$/;
 const fromPath = /^(cases|runs|bugs)\/from\/([a-f0-9-]{36})$/;
 const projectPath = /^projects(?:\/[a-f0-9-]{36}){0,2}$/;
-const sections = ['overview','home','cases','runs','bugs','history','costs'];
+const sections = ['overview','home','cases','runs','bugs','history','learning','costs'];
 function destination(value) {
   if (projectPath.test(value) || scopedForm.test(value) || fromPath.test(value)) return value;
-  return /^(overview|home|cases|bugs|history|runs|costs|standards|settings|(review|run)\/[a-f0-9-]{36})$/.test(value) ? value : 'overview';
+  return /^(overview|home|cases|bugs|history|learning|runs|costs|standards|settings|(review|run)\/[a-f0-9-]{36})$/.test(value) ? value : 'overview';
 }
 function link(page, scope = state.scope) {
   return scope && sections.includes(page) ? page + '/' + scope.project.id + '/' + scope.version.id : page;
@@ -78,7 +80,7 @@ function shell(content) {
   const page = route().split('/')[0];
   const active = page==='run'?'runs':page==='review'?({review:'home',cases:'cases',bugs:'bugs'})[state.selected?.kind]:page;
   const { project, version } = state.scope || {};
-  const nav = [['overview','grid','我的工作台'],['home','file','需求评审'],['cases','layers','测试用例'],['runs','check','测试执行'],['bugs','shield','版本报告'],['history','history','任务记录'],['projects','layers','项目与版本'],['settings','settings','设置']];
+  const nav = [['overview','grid','我的工作台'],['home','file','需求评审'],['cases','layers','测试用例'],['runs','check','测试执行'],['bugs','shield','版本报告'],['learning','book','知识与学习'],['history','history','任务记录'],['projects','layers','项目与版本'],['settings','settings','设置']];
   const select = (name,label,items,value,initial='') => `<select aria-label="${label}" id="scope-${name}">${initial?`<option value="">${initial}</option>`:''}${items.map(i=>`<option value="${i.id}" ${value===i.id?'selected':''}>${escape(i.name)}</option>`).join('')}</select>`;
   return `<aside class="sidebar">
     <a href="#${link('overview')}" class="brand"><span class="brand-icon">${icon('check', 25)}</span><span>清晰<span class="brand-en">CLARITY</span></span></a>
@@ -97,6 +99,9 @@ function formSource() {
   return `<label class="field-label" for="document-url">飞书文档链接</label><div class="input-icon">${icon('link', 18)}<input id="document-url" name="url" type="url" value="${escape(state.draft.url)}" required></div>`;
 }
 
+function memoryHint(){
+  return state.scope&&state.learning?.active?'<a class="text-button" href="#learning">按需引用已确认的项目知识 →</a>':'';
+}
 const newDrafts = () => ({ cases: { url: '', parentUrl: '', targetMindnoteUrl: '', destinationMode: 'wiki', includeVisuals: true, autoPublish: false }, bugs: { selected:[], statsOnly:true, url: '', version: '', tableId: '', mapping: {}, closed: '', autoPublish: false }, schema: null });
 let qaDraft = newDrafts();
 let retryTask = null;
@@ -171,7 +176,9 @@ function qaForm(kind) {
             ${statusOptions.length ? `<p class="field-help">表内状态：${statusOptions.map(o => escape(o.name)).join('、')}</p>` : ''}</div></div>
             ${state.scope?'<button type="button" class="text-button" data-action="save-defaults">保存数据表、字段和关闭状态为项目默认值</button>':''}` : ''}${qaDraft.matched?'</div></details>':''}${runChoice}`}
         <div class="review-options">
+          ${memoryHint()}
           ${!cases?`<label class="checkbox-label"><input type="checkbox" name="analyze" ${!d.statsOnly?'checked':''}>调用 AI 分析风险</label>`:''}
+          ${cases&&state.scope?`<label class="checkbox-label"><input type="checkbox" name="incremental" ${d.incremental?'checked':''}>复用历史用例，仅生成增量</label>`:''}
           ${cases && !review ? `<label class="checkbox-label"><input name="includeVisuals" type="checkbox" ${d.includeVisuals ? 'checked' : ''}>分析图片、原型图与画板流程图</label>` : ''}
           <label class="checkbox-label"><input name="autoPublish" type="checkbox" ${d.autoPublish ? 'checked' : ''}>生成后自动发布到飞书${cases ? '思维笔记' : '云文档'}</label>
         </div>
@@ -226,7 +233,7 @@ function qaReport(task) {
   ${task.release?`<section class="panel qa-summary"><div class="desk-bar"><h2>执行汇总 · ${task.executions.length} 个计划</h2><button type="button" data-action="recompute" class="text-button">重新汇总 →</button></div>${rollup(task.release,escape)}${task.stale?'<p class="risk-note">执行或缺陷快照已变化，请重新汇总。</p>':''}</section>`:''}
   ${cases && !task.publish.url ? `<details class="panel qa-summary" data-persist="publish-destination" ${!task.options?.parentUrl && !task.options?.targetMindnoteUrl?'open':''}><summary>思维笔记发布位置</summary><label class="field-label" for="publish-mode">发布方式</label><select id="publish-mode"><option value="wiki" ${!task.options?.targetMindnoteUrl ? 'selected' : ''}>在知识库节点下新建</option><option value="existing" ${task.options?.targetMindnoteUrl ? 'selected' : ''}>写入已有原生思维笔记</option></select><div id="publish-wiki-fields" ${task.options?.targetMindnoteUrl ? 'hidden' : ''}><label class="field-label" for="publish-parent">知识库父节点链接</label><input id="publish-parent" type="url" value="${escape(task.options?.parentUrl || '')}" style="width:100%"></div><div id="publish-existing-fields" ${!task.options?.targetMindnoteUrl ? 'hidden' : ''}><label class="field-label" for="publish-target">原生思维笔记链接</label><input id="publish-target" type="url" value="${escape(task.options?.targetMindnoteUrl || '')}" style="width:100%"></div><p class="field-help">已有笔记会新增独立用例分支，保留原有内容；新建笔记需要知识库父节点的创建子节点权限。</p></details>` : ''}
   <section class="panel qa-summary"><h2>${cases ? `${r.cases.length} 条测试用例 · ${r.cases.filter(c => c.needsConfirmation).length} 条需澄清` : `版本 ${escape(task.source.version)} · ${r.stats.total} 条缺陷`}</h2><p>${escape(r.summary)}</p>${cases ? '' : `<p>已关闭 ${r.stats.closed} · 其他状态 ${r.stats.unclosed} · 关闭定义：${r.stats.closedStatuses.map(escape).join('、')}</p><p class="field-help">读取时间：${date(task.source.fetchedAt)} · 可见记录扫描 ${task.source.scanned} 条 · 版本字段 ${escape(task.source.mapping.version)}</p>`}<details><summary>数据范围与局限</summary>${r.limitations.map(l => `<p>${escape(l)}</p>`).join('')}</details></section>
-  ${cases ? `<details class="panel qa-summary"><summary>${escape(coverageText(task.source))}</summary>${visualResources(task)}</details><section class="panel qa-summary"><h2>用例树预览</h2>${caseProgress(task)}${[...new Set(r.cases.map(c => c.module))].map(module => `<details open class="qa-module"><summary>${escape(module)}</summary>${r.cases.filter(c => c.module === module).map(c => `<details class="qa-case"><summary><span class="priority ${c.priority.toLowerCase()}">${c.priority}</span> ${c.id} · ${escape(c.title)} ${c.needsConfirmation ? '<span class="tag">待确认</span>' : ''}</summary><p>类型：${escape(c.category)}</p><p>前置：${escape(c.preconditions)}</p><ol>${c.steps.map(s => `<li><strong>${escape(s.action)}</strong><p>预期：${escape(s.expected)}</p></li>`).join('')}</ol><p class="field-help">依据：${escape(c.quote)} · ${escape(c.location)} · ${c.evidence === 'text' ? '正文引用已定位' : '待复核'}</p><button class="text-button" data-action="focus-quality" data-target="${c.id}">审核此用例 →</button>${c.assumptions.map(a => `<p class="visual-warning">待确认：${escape(a)}</p>`).join('')}</details>`).join('')}</details>`).join('')}</section>` : `<div class="qa-field-grid">${[['byStatus', '状态分布'], ['bySeverity', '严重程度'], ['byModule', '模块分布']].map(([key, label]) => `<section class="panel qa-summary"><h2>${label}</h2>${Object.entries(r.stats[key]).map(([k, v]) => `<p>${escape(k)} <strong>${v}</strong></p>`).join('')}</section>`).join('')}</div><section class="panel qa-summary"><h2>${task.options?.statsOnly?'缺陷明细':'AI 风险分析 · 待人工确认'}</h2>${task.options?.statsOnly?'':r.risks.map(risk => `<article class="qa-case"><h3>${escape(risk.title)}</h3><p>${escape(risk.analysis)}</p><p>建议：${escape(risk.recommendation)}</p><p class="field-help">缺陷依据：${risk.recordIds.map(escape).join('、')}</p></article>`).join('') || '<p>模型未提出额外风险，不代表版本可发布。</p>'}<details><summary>缺陷快照明细</summary>${task.source.records.map(b => `<p>${escape(b.id)} · ${escape(b.title)} · ${escape(b.status)} · ${escape(b.severity)}</p>`).join('')}</details></section>`}`;
+  ${cases ? `<details class="panel qa-summary"><summary>${escape(coverageText(task.source))}</summary>${visualResources(task)}</details><section class="panel qa-summary"><h2>用例树预览</h2>${caseProgress(task)}${[...new Set(r.cases.map(c => c.module))].map(module => `<details open class="qa-module"><summary>${escape(module)}</summary>${r.cases.filter(c => c.module === module).map(c => `<details class="qa-case"><summary><span class="priority ${c.priority.toLowerCase()}">${c.priority}</span> ${c.id} · ${escape(c.title)} ${c.needsConfirmation ? '<span class="tag">待确认</span>' : ''}</summary>${c.reusedFrom?`<a class="text-button" href="#review/${c.reusedFrom.taskId}">来源用例 · ${escape(c.reusedFrom.target)}${c.regression?' · 建议回归':''} ↗</a>`:''}<p>类型：${escape(c.category)}</p><p>前置：${escape(c.preconditions)}</p><ol>${c.steps.map(s => `<li><strong>${escape(s.action)}</strong><p>预期：${escape(s.expected)}</p></li>`).join('')}</ol><p class="field-help">依据：${escape(c.quote)} · ${escape(c.location)} · ${c.evidence === 'text' ? '正文引用已定位' : '待复核'}</p><button class="text-button" data-action="focus-quality" data-target="${c.id}">审核此用例 →</button>${c.assumptions.map(a => `<p class="visual-warning">待确认：${escape(a)}</p>`).join('')}</details>`).join('')}</details>`).join('')}</section>` : `<div class="qa-field-grid">${[['byStatus', '状态分布'], ['bySeverity', '严重程度'], ['byModule', '模块分布']].map(([key, label]) => `<section class="panel qa-summary"><h2>${label}</h2>${Object.entries(r.stats[key]).map(([k, v]) => `<p>${escape(k)} <strong>${v}</strong></p>`).join('')}</section>`).join('')}</div><section class="panel qa-summary"><h2>${task.options?.statsOnly?'缺陷明细':'AI 风险分析 · 待人工确认'}</h2>${task.options?.statsOnly?'':r.risks.map(risk => `<article class="qa-case"><h3>${escape(risk.title)}</h3><p>${escape(risk.analysis)}</p><p>建议：${escape(risk.recommendation)}</p><p class="field-help">缺陷依据：${risk.recordIds.map(escape).join('、')}</p></article>`).join('') || '<p>模型未提出额外风险，不代表版本可发布。</p>'}<details><summary>缺陷快照明细</summary>${task.source.records.map(b => `<p>${escape(b.id)} · ${escape(b.title)} · ${escape(b.status)} · ${escape(b.severity)}</p>`).join('')}</details></section>`}`;
 }
 
 function recent(kind) {
@@ -238,7 +245,7 @@ function home() {
   <section class="panel qa-form-panel"><form id="review-form"><div class="qa-form-body"><div>${formSource()}</div>
   ${!state.config.model.configured || !state.config.feishu.configured ? `<div class="inline-notice">${icon('info', 17)}<span>${!state.config.model.configured ? '请先配置 AI 模型。' : ''}${!state.config.feishu.configured ? '请先完成飞书授权。' : ''}<a href="#settings">前往连接设置</a></span></div>` : ''}
   <div class="review-options">
-    <label class="checkbox-label"><input type="checkbox" name="includeVisuals" ${state.draft.includeVisuals !== false ? 'checked' : ''}>分析图片、原型图与画板流程图</label>
+    ${memoryHint()}<label class="checkbox-label"><input type="checkbox" name="includeVisuals" ${state.draft.includeVisuals !== false ? 'checked' : ''}>分析图片、原型图与画板流程图</label>
     ${state.config.model.configured && !state.config.model.vision ? '<p class="field-help">当前模型未启用视觉输入。<a href="#settings">查看连接设置</a></p>' : ''}
     <label class="checkbox-label"><input type="checkbox" name="autoPublish" ${state.draft.autoPublish ? 'checked' : ''} ${!state.config.feishu.configured ? 'disabled' : ''}>评审完成后创建独立飞书报告</label>
   </div>
@@ -428,6 +435,7 @@ function settings() {
       ${modelEditor(model, providers, provider)}</section>${feishuConnection()}</div>`;
 }
 
+const learning=createLearning({state,api,escape,toast,render,date,link});
 const workspace = createWorkspace({ api, state, escape, render, navigate, toast });
 
 const projects = createProjects({ api, escape, navigate, render, toast, onUpdate:project=>Object.assign(state.projects.find(p=>p.id===project.id),project) });
@@ -438,7 +446,7 @@ function initializeDrafts(scope, page, from) {
   const d = scope?.project.defaults;
   if (d) {
     Object.assign(qaDraft.bugs, {url:d.bugUrl, version:scope.version.name, closed:d.closedStatuses.join('，')});
-    Object.assign(qaDraft.cases, {parentUrl:d.parentUrl, targetMindnoteUrl:d.targetMindnoteUrl, destinationMode:d.targetMindnoteUrl?'existing':'wiki'});
+    Object.assign(qaDraft.cases, {incremental:state.learning?.reuse===true,parentUrl:d.parentUrl, targetMindnoteUrl:d.targetMindnoteUrl, destinationMode:d.targetMindnoteUrl?'existing':'wiki'});
   }
   const retry = retryTask;
   retryTask = null;
@@ -487,12 +495,13 @@ function render() {
   if (page === 'overview') content = overview(state, {escape,icon,link,date});
   else if (page.startsWith('review/')) content = state.selected ? reportPage(state.selected) + workspace.taskPanel(state.selected) : '<div class="boot">正在读取报告…</div>';
   else if (page === 'cases' || page === 'bugs') content = qaForm(page);
+  else if (page==='learning') content=learning.page();
   else if (projectPath.test(page)) content = projects.page(page);
   else content = workspace.page(page) || ({ home, history: historyPage, standards, settings })[page]?.() || home();
   if(state.selected||page.startsWith('run/'))content=trail(state,state.selected,state.runs.find(r=>page==='run/'+r.id))+content;
   if(['settings','standards','costs'].includes(page))content=`<div class="setting-tabs">${[['settings','连接设置'],['standards','评审标准'],['costs','成本台账']].map(([id,title])=>`<a class="${page===id?'current':''}" href="#${link(id)}">${title}</a>`).join('')}</div>`+content;
   const open = render.lastRoute === path ? new Map([...document.querySelectorAll('details[data-persist]')].map(el => [el.dataset.persist, el.open])) : new Map();
-  if (state.scope) content = content.replace(/href="#(home|cases|bugs|runs|costs|history|overview)"/g, (_,id)=>`href="#${link(id)}"`);
+  if (state.scope) content = content.replace(/href="#(home|cases|bugs|runs|costs|history|learning|overview)"/g, (_,id)=>`href="#${link(id)}"`);
   const navScroll = document.querySelector('.sidebar nav')?.scrollLeft || 0;
   $('#app').innerHTML = shell(content);
   const nav = document.querySelector('.sidebar nav');
@@ -581,6 +590,11 @@ async function loadRoute() {
       }
     }
     if (generation !== routeGeneration) return;
+    const memory=scope&&['learning','home','cases','bugs'].includes(page)
+      ?await api('/learning/'+scope.project.id+'/'+scope.version.id+(page==='learning'?'':'?settings=1')):null;
+    if (generation !== routeGeneration) return;
+    state.learning=memory;
+    if(page==='learning'&&state.scope?.project.id!==scope?.project.id)learning.setTab('entries');
     if (projectPath.test(path)) await projects.load(path);
     if (generation !== routeGeneration) return;
     if (page!=='projects' || scope) remember(scope);

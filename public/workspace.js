@@ -1,3 +1,4 @@
+import {learningTrace} from './learning.js';
 import { executionDesk } from './execution.js';
 export function createWorkspace({ api, state, escape: e, render, navigate, toast }) {
   const w = { runs: [], run: null, preview: null };
@@ -27,6 +28,9 @@ export function createWorkspace({ api, state, escape: e, render, navigate, toast
   }
   const enabled = () => state.config.features?.defects === true;
   const canWrite = () => state.config.feishu.mode==='manual' || state.config.feishu.oauth.canCreateRecords;
+  function errorFlag(task,id,status,flag=false){
+    return task.kind==='review'&&id!=='summary'?`<label class="checkbox-label" data-error-flag ${status==='dismissed'?'':'hidden'}><input type="checkbox" name="falsePositive" ${flag?'checked':''}>标记为 AI 误报</label>`:'';
+  }
   function batch(t) {
     const items=(t.report.cases || t.report.issues || []).filter(i=>!t.quality.feedback[i.id] || t.quality.feedback[i.id].status==='pending');
     if (!items.length || !enabled()) return '';
@@ -35,7 +39,7 @@ export function createWorkspace({ api, state, escape: e, render, navigate, toast
         <label class="checkbox-label"><input type="checkbox" data-select-pending> 全选待审项</label>
         <div class="batch-options">${items.map(i=>`<label class="checkbox-label"><input type="checkbox" name="targetIds" value="${e(i.id)}"><span>${e(i.id)} · ${e(i.title)}</span>${i.needsConfirmation?'<span class="tag demo">需澄清</span>':''}</label>`).join('')}</div>
         <div class="qa-field-grid"><label class="field-label">批量决定<select name="status" required><option value="">请选择</option>${options({accepted:'采纳',dismissed:'不采纳'})}</select></label>${actor()}</div>
-        ${field('note','共同依据或驳回原因','',true,true)}
+        ${errorFlag(t)}${field('note','共同依据或驳回原因','',true,true)}
         <button type="submit" class="button primary" disabled>保存审核 · 0 项</button>
       </form></details>`;
   }
@@ -201,8 +205,8 @@ export function createWorkspace({ api, state, escape: e, render, navigate, toast
     const usage = `<details class="panel qa-summary" data-persist="cost"><summary>本任务成本 · ${e(costText(t))}</summary><div class="table-scroll"><table><thead><tr><th>操作 / 模型</th><th>输入 / 输出 / 思考</th><th>状态 / 耗时</th><th>估算 USD</th></tr></thead><tbody>${(t.usage?.calls||[]).map(c=>`<tr><td>${e(c.operation)}<br>${e(c.model)}</td><td>${c.usage.input??'未知'} / ${c.usage.output??'未知'} / ${c.usage.reasoning??'未知'}</td><td>${e(c.status)} / ${c.durationMs??'—'} ms</td><td>${c.estimatedUsd===null?'未知':`$${c.estimatedUsd.toFixed(6)}`}<br><small>${e(c.pricing?.basis||'无有效单价')}</small></td></tr>`).join('')}</tbody></table></div><p class="field-help">费用为已知用量估算；连接失败可能已产生上游费用，未知不等于免费。历史任务不会补算。${t.source?.visualCoverage?.cacheHits ? `本任务复用了 ${t.source.visualCoverage.cacheHits} 项图像分析，没有再次调用视觉模型。` : ''}</p><a href="#costs">查看全部成本</a></details>`;
     if(!t.report) return usage;
     const q=t.quality, s=t.qualitySummary;
-    return `<section class="workspace-tools" id="quality-tools"><div class="page-heading"><h2>审核、追溯与执行</h2></div>${usage}
-    <details class="panel qa-summary" data-persist="feedback"><summary>人工审核 · ${s.reviewed}/${s.total} 项已处理 · ${s.adopted} 项采纳</summary><p class="field-help">引用已定位不代表结论正确。采纳需填写依据；修改后采纳会保存原始生成稿和修订记录。用例中的假设需在审核说明中逐项澄清。</p>${batch(t)}${feedbackTargets(t).map(target=>{const f=q.feedback[target.id]||{status:'pending'};return `<details class="workspace-item" data-persist="feedback-${e(target.id)}"><summary>${e(target.id)} · ${e(target.title)} <span class="tag">${decisions[f.status]}</span></summary><form data-ws="feedback" data-id="${e(target.id)}"><label class="field-label">审核决定<select name="status">${options(decisions,f.status)}</select></label>${actor()}${field('note','采纳依据 / 澄清结论 / 驳回原因',f.note||'',false,true)}<details><summary>修订内容（选择“修改后采纳”时生效）</summary>${target.fields.map(k=>k==='steps'?target.value.steps.map((step,i)=>`<div class="workspace-step">${field(`action-${i}`,`步骤 ${i+1}`,step.action,false,true)}${field(`expected-${i}`,`预期 ${i+1}`,step.expected,false,true)}</div>`).join(''):field(`edit-${k}`,fieldNames[k],target.value[k],false,true)).join('')}</details>${button('保存审核')}</form></details>`;}).join('')}<details><summary>审核操作记录（${q.audit.length}）</summary>${q.audit.slice().reverse().map(a=>`<p>${e(a.time)} · ${e(a.actor)} · ${e(a.action)} · ${e(a.target||'')}：${e(a.note||'')}</p>`).join('')||'<p>暂无记录。</p>'}</details></details>
+    return `<section class="workspace-tools" id="quality-tools"><div class="page-heading"><h2>审核、追溯与执行</h2></div>${learningTrace(t,e)}${usage}
+    <details class="panel qa-summary" data-persist="feedback"><summary>人工审核 · ${s.reviewed}/${s.total} 项已处理 · ${s.adopted} 项采纳</summary><p class="field-help">引用已定位不代表结论正确。采纳需填写依据；修改后采纳会保存原始生成稿和修订记录。用例中的假设需在审核说明中逐项澄清。</p>${batch(t)}${feedbackTargets(t).map(target=>{const f=q.feedback[target.id]||{status:'pending'};return `<details class="workspace-item" data-persist="feedback-${e(target.id)}"><summary>${e(target.id)} · ${e(target.title)} <span class="tag">${decisions[f.status]}</span></summary><form data-ws="feedback" data-id="${e(target.id)}"><label class="field-label">审核决定<select name="status">${options(decisions,f.status)}</select></label>${actor()}${errorFlag(t,target.id,f.status,f.falsePositive)}${field('note','采纳依据 / 澄清结论 / 驳回原因',f.note||'',false,true)}<details><summary>修订内容（选择“修改后采纳”时生效）</summary>${target.fields.map(k=>k==='steps'?target.value.steps.map((step,i)=>`<div class="workspace-step">${field(`action-${i}`,`步骤 ${i+1}`,step.action,false,true)}${field(`expected-${i}`,`预期 ${i+1}`,step.expected,false,true)}</div>`).join(''):field(`edit-${k}`,fieldNames[k],target.value[k],false,true)).join('')}</details>${button('保存审核')}</form></details>`;}).join('')}<details><summary>审核操作记录（${q.audit.length}）</summary>${q.audit.slice().reverse().map(a=>`<p>${e(a.time)} · ${e(a.actor)} · ${e(a.action)} · ${e(a.target||'')}：${e(a.note||'')}</p>`).join('')||'<p>暂无记录。</p>'}</details></details>
     ${t.kind!=='bugs'?requirements(t):t.executions?`<section class="panel qa-summary"><h2>汇总范围 · ${t.executions.length} 个计划</h2>${reportLinks(t)}</section>`:`<section class="panel qa-summary"><h2>关联测试执行结果</h2><p class="field-help">仅可关联版本精确一致的计划。需人工核对项目与范围；保存的是此刻快照，后续执行更新需要重新关联。</p>${t.execution?`<p>已关联 <a class="text-button" href="#run/${t.execution.id}">查看执行计划</a> · ${e(t.execution.version)} · ${e(t.execution.environment)} · ${e(t.execution.build)} · 修订 ${t.execution.revision}；通过率 ${rate(t.executionSummary.passRate)} ${w.runs.some(r=>r.id===t.execution.id && r.revision!==t.execution.revision)?' · 执行结果已变化，请重新确认范围并更新快照':''}</p>`:''}${reportLinks(t)}<form data-ws="attach"><label class="field-label">执行计划<select name="runId" required><option value="">请选择执行计划</option>${w.runs.filter(r=>r.projectId===t.projectId && r.versionId===t.versionId && r.version===t.source.version).map(r=>`<option value="${r.id}" ${r.id===t.execution?.id?'selected':''}>${e(r.title)} · ${e(r.version)} · ${e(r.environment)} · ${e(r.build)}</option>`).join('')}</select></label>${actor()}<label class="checkbox-label"><input type="checkbox" name="confirmScope" required> 已确认该执行计划与此 BugList 属于同一项目和测试范围</label>${button('保存执行快照')}</form></section>`}
     ${t.publish.outOfDate?`<section class="panel qa-summary"><p>本地内容已更新，原飞书报告保留旧快照。可以导出最新版，或发布一份独立的新版本。</p><button class="button primary" data-ws-click="republish">发布独立修订版</button></section>`:''}</section>`;
   }
@@ -250,7 +254,7 @@ export function createWorkspace({ api, state, escape: e, render, navigate, toast
       if(action==='create-run'){d.qualityRevision=state.tasks.find(t=>t.id===d.taskId)?.qualitySummary.revision;const r=await api('/runs',{method:'POST',body:JSON.stringify(d)});navigate(`run/${r.id}`);}
       else if(action==='import'){const p=await api(`/runs/${w.run.id}/import`,{method:'POST',body:JSON.stringify({revision:w.run.revision,format:d.format,content:d.content})});if(!form.isConnected)return;w.preview={...p,runId:w.run.id};render();toast('校验通过，请查看预览并确认导入');}
       else if(action==='attach'){const updated=await api(`/tasks/${state.selected.id}/execution`,{method:'POST',body:JSON.stringify({...d,confirmScope:d.confirmScope==='on',runRevision:w.runs.find(r=>r.id===d.runId)?.revision,revision:state.selected.quality.revision})});if(updated.id!==state.selected?.id)return;state.selected=updated;render();toast('执行快照已保存；导出或发布修订版可查看');}
-      else { const input={...d,action};
+      else { const input={...d,action,falsePositive:d.status==='dismissed'&&d.falsePositive==='on'};
         if(action==='batch-feedback')input.targetIds=new FormData(form).getAll('targetIds');
         if(action==='feedback') {input.targetId=form.dataset.id;if(d.status==='modified'){const t=feedbackTargets(state.selected).find(t=>t.id===input.targetId);input.patch=Object.fromEntries(t.fields.map(k=>[k,k==='steps'?t.value.steps.map((_,i)=>({action:d[`action-${i}`],expected:d[`expected-${i}`]})):d[`edit-${k}`]]));}}
         if(action==='requirement') input.requirementId=form.dataset.id||undefined;
@@ -262,6 +266,10 @@ export function createWorkspace({ api, state, escape: e, render, navigate, toast
   });
   document.addEventListener('change', event => {
     const el = event.target;
+    if(el.name==='status'&&el.form?.dataset.ws){
+      const flag=el.form.querySelector('[data-error-flag]');
+      if(flag)flag.hidden=el.value!=='dismissed';
+    }
     if(el.form?.dataset.ws==='batch-feedback'){
       const form=el.form, boxes=[...form.querySelectorAll('[name=targetIds]')], all=form.querySelector('[data-select-pending]');
       if(el===all) boxes.forEach(box=>box.checked=el.checked);

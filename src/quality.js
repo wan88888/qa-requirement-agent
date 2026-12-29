@@ -39,6 +39,9 @@ export function mutateQuality(task, input, otherTask) {
   const q = structuredClone(qualityOf(task)); revision(q.revision, input.revision);
   const actor = text(input.actor, '审核人', 100);
   const note = text(input.note ?? '', '说明', 2400, false);
+  const flag=input.falsePositive===true;
+  if(flag&&(input.status!=='dismissed'||task.kind!=='review'||!['feedback','batch-feedback'].includes(input.action)||input.targetId==='summary'))throw new AppError('仅可将驳回的评审意见标为误报。');
+  const classification=flag?{falsePositive:true}:{};
   if (input.action === 'batch-feedback') {
     const ids = input.targetIds;
     const available = task.report.cases || task.report.issues || [];
@@ -50,10 +53,10 @@ export function mutateQuality(task, input, otherTask) {
     if (!note) throw new AppError('请填写整批审核依据。');
     const batchId = randomUUID(), time = now();
     for (const id of ids) {
-      q.feedback[id] = { status:input.status, actor, note, updatedAt:time };
+      q.feedback[id] = { ...classification,status:input.status, actor, note, updatedAt:time };
       const issue = task.report.issues?.find(item => item.id === id);
       if (issue) issue.status = input.status;
-      q.audit.push({ action:'feedback', target:id, status:input.status, batchId, time, actor, note, beforeRevision:q.revision });
+      q.audit.push({ ...classification,action:'feedback', target:id, status:input.status, batchId, time, actor, note, beforeRevision:q.revision });
     }
     q.revision++;
     task.quality = q;
@@ -78,7 +81,7 @@ export function mutateQuality(task, input, otherTask) {
       task.generatedReport ||= structuredClone(task.report);
       Object.assign(target.value, patch);
     } else if (input.patch && Object.keys(input.patch).length) throw new AppError('仅“修改后采纳”支持修订内容。');
-    q.feedback[target.id] = { status: input.status, actor, note, updatedAt: now() };
+    q.feedback[target.id] = { ...classification,status: input.status, actor, note, updatedAt: now() };
     if (task.report.issues?.includes(target.value)) target.value.status = input.status === 'modified' ? 'accepted' : input.status;
   } else if (input.action === 'requirement') {
     if (task.kind === 'bugs') throw new AppError('缺陷报告请关联执行计划。');
@@ -115,7 +118,7 @@ export function mutateQuality(task, input, otherTask) {
     if (!Array.isArray(input.requirementIds) || input.requirementIds.some(id => !q.requirements.some(r => r.id === id && r.status === 'confirmed'))) throw new AppError('只能关联本任务已确认的需求点。');
     q.links[input.caseId] = [...new Set(input.requirementIds)];
   } else throw new AppError('审核操作无效。');
-  q.audit.push({ change: { requirement: input.action === 'requirement' ? structuredClone(q.requirements.find(r => r.id === input.requirementId) || q.requirements.at(-1)) : undefined, links: ['links','suggest-links'].includes(input.action) ? structuredClone(q.links) : undefined, baselineComplete: q.baselineComplete, importedFrom: input.action === 'import-baseline' ? q.importedFrom : undefined }, time: now(), actor, note, action: input.action, target: input.targetId || input.caseId || input.requirementId || null, status: input.status || null, beforeRevision: q.revision, patch: input.status === 'modified' ? structuredClone(input.patch) : undefined });
+  q.audit.push({ ...classification,change: { requirement: input.action === 'requirement' ? structuredClone(q.requirements.find(r => r.id === input.requirementId) || q.requirements.at(-1)) : undefined, links: ['links','suggest-links'].includes(input.action) ? structuredClone(q.links) : undefined, baselineComplete: q.baselineComplete, importedFrom: input.action === 'import-baseline' ? q.importedFrom : undefined }, time: now(), actor, note, action: input.action, target: input.targetId || input.caseId || input.requirementId || null, status: input.status || null, beforeRevision: q.revision, patch: input.status === 'modified' ? structuredClone(input.patch) : undefined });
   q.revision++; task.quality = q;
   if (task.publish.url) task.publish.outOfDate = true;
   return task;

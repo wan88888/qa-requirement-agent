@@ -1,3 +1,4 @@
+import {learningView, changeLearning, importBugs, prepareLearning, combineCases, learningSettings} from './learning.js';
 import { evidenceRoute } from './evidence.js';
 import { attachRelease, selectRuns, releaseMarkdown, consolidate } from './release.js';
 import { createSyncService, manageDefects, runDetail, defectInfo } from './defects.js';
@@ -25,7 +26,7 @@ const ACTIVE = ['queued', 'reading', 'reviewing', 'validating', 'publishing'];
 
 function publicTask(task, full = false) {
   if (full) return { ...task, quality: qualityOf(task), qualitySummary: qualitySummary(task), usageSummary: usageSummary(task), executionSummary: task.execution ? executionSummary(task.execution) : null };
-  const { source, report, events, execution, executions, quality, generatedReport, usage, publish, ...rest } = task;
+  const { source, report, events, execution, executions, quality, learning, generatedReport, usage, publish, ...rest } = task;
   rest.sourceUrl = source?.url || task.sourceUrl || task.options?.url;
   rest.publish = { status: publish.status, url: publish.url, outOfDate: publish.outOfDate };
   rest.unclosed = report?.stats?.unclosed;
@@ -127,6 +128,10 @@ function versionTaskInput(store, body, config) {
   const input = validateInput(source, config);
   if (body.reviewId) Object.assign(input, {reviewId: body.reviewId, reviewRevision: body.reviewRevision});
   if (input.kind==='bugs' && body.statsOnly===true) input.statsOnly=true;
+  if(body.incremental!==undefined) {
+    if(typeof body.incremental!=='boolean'||input.kind!=='cases'||!context.project)throw new AppError('增量生成需要项目版本。');
+    input.incremental=body.incremental;
+  }
   if (body.plans) {
     if (body.runId || input.kind!=='bugs' || !context.project || body.confirmScope!==true) throw new AppError('请确认同一版本内的汇总范围。');
     const plans=selectRuns(store,{projectId,versionId,version:version.name},body.plans).map(({id,revision})=>({id,revision}));
@@ -164,9 +169,10 @@ export function createApp({ requireLogin = true, directory = resolve(process.env
   const modelSettings = new ModelSettings(directory, config.llm, modelFetch);
   config = { ...config, llm: modelSettings.active, feishu: { ...config.feishu, authReady: () => auth.enabled() ? auth.ready() : manual } };
   clientFactory ||= () => new FeishuClient({ ...config.feishu, ...(auth.enabled() ? { token: '', bearer: '', getToken: () => auth.accessToken() } : {}) });
+  const imports = new Set();
   const defectLocks = new Map();
   const unlocked = id => { if (defectLocks.has(id)) throw new AppError('正在同步或写入缺陷，请稍后重试。',409); };
-  const assertIdle = () => { if (defectLocks.size || store.list().some(t => ACTIVE.includes(t.status))) throw new AppError('请等待当前评审或发布完成，再更改飞书登录状态。', 409); };
+  const assertIdle = () => { if (imports.size || defectLocks.size || store.list().some(t => ACTIVE.includes(t.status))) throw new AppError('请等待当前评审或发布完成，再更改飞书登录状态。', 409); };
   const assertNotAuthorizing = () => { if (auth.isAuthorizing()) throw new AppError('正在进行飞书授权，请完成授权，或在连接设置中取消后再开始评审。', 409); };
   const tick=createSyncService({store,locks:defectLocks,clientFactory,qaFactory,available:()=>isFeishuReady(config)&&!auth.isAuthorizing()});
   const pending = new Set(), publishing = new Set();
@@ -298,11 +304,14 @@ export function createApp({ requireLogin = true, directory = resolve(process.env
       } else source = parseSource(input.sourceType === 'sample' ? DEMO_DOCUMENT.content : input.content, input.title);
       store.change(id, task => { task.source = source; task.title = source.title; });
       store.stage(id, 'reviewing', input.kind === 'cases' ? '生成模块化测试用例' : input.kind === 'bugs' ? '计算版本统计并分析缺陷风险' : input.mode === 'demo' ? '运行本地演示规则' : '执行八个维度的 AI 评审');
+      const learning=prepareLearning(store,input,source);
+      if(learning)taskConfig={...taskConfig,projectMemory:learning.memory};
       const raw = input.kind === 'cases' ? await caseGenerator(source, taskConfig, review && reviewContext(review)) : input.statsOnly ? {summary:'根据本次缺陷快照计算，未调用 AI。',risks:[],limitations:[]} : input.kind === 'bugs' ? await bugGenerator(source, taskConfig, input.closedStatuses) : input.mode === 'demo' ? demoReview(source) : await reviewer(source, taskConfig);
       store.stage(id, 'validating', input.kind === 'bugs' ? '核验缺陷引用与程序统计' : '核验来源依据与输出结构');
-      const report = input.kind === 'cases' ? normalizeCases(raw, source) : input.kind === 'bugs' ? normalizeBugReport(raw, source, input.closedStatuses) : validateReview(raw, source);
+      const report = input.kind === 'cases' ? (learning ? combineCases(raw,source,learning,normalizeCases) : normalizeCases(raw, source)) : input.kind === 'bugs' ? normalizeBugReport(raw, source, input.closedStatuses) : validateReview(raw, source);
       store.change(id, task => {
         task.report = report;
+        if(learning) task.learning=learning.snapshot;
         if (review) inheritBaseline(task, review);
         if(plans) attachRelease(task,plans,input);
         if (execution) {
@@ -369,6 +378,24 @@ export function createApp({ requireLogin = true, directory = resolve(process.env
         config = { ...config, llm: modelSettings.save(values, body) };
         return json(200, publicModelConfig(config));
       }
+      const learningRoute=path.match(/^\/api\/learning\/([a-f0-9-]{36})\/([a-f0-9-]{36})$/);
+      if(learningRoute) {
+        const scope={projectId:learningRoute[1],versionId:learningRoute[2]};
+        projectContext(store,scope);
+        if(req.method==='GET'&&url.searchParams.get('settings')==='1')return json(200,learningSettings(store,scope));
+        if(req.method==='POST'){
+          const body=await readJson(req);
+          if(body?.action==='import'){
+            assertNotAuthorizing();
+            if(imports.has(scope.projectId))throw new AppError('该项目正在读取飞书缺陷。',409);
+            const client=clientFactory();
+            imports.add(scope.projectId);
+            try {await importBugs(store,scope,body,operator,qaFactory(client));}
+            finally {imports.delete(scope.projectId);await client.close();}
+          }else changeLearning(store,scope,body,operator);
+        }else if(req.method!=='GET')throw new AppError('不支持的知识操作。',405);
+        return json(200,learningView(store,scope));
+      }
       if (path === '/api/projects' || path.startsWith('/api/projects/')) {
         const patch = req.method==='PATCH' ? await readJson(req) : null;
         if (req.method==='PATCH' && [...defectLocks.values()].includes(path.split('/')[3])) {
@@ -376,7 +403,7 @@ export function createApp({ requireLogin = true, directory = resolve(process.env
         }
         return await projectRoutes({ store, path, includeVersions: url.searchParams.get('versions') === '1', method: req.method, body: () => req.method==='PATCH' ? patch : readJson(req), json, allowedHosts: config.feishu.allowedHosts });
       }
-      if (path === '/api/config' && req.method === 'GET') return json(200, { version: '1.3.0', features: {defects:true,release:true}, model: publicModelConfig(config), providers: MODEL_PROVIDERS, feishu: { configured: isFeishuReady(config), mode: auth.enabled() ? 'oauth' : manual ? 'manual' : 'none', oauth: auth.status() }, dimensions: DIMENSIONS, maxDocumentChars: MAX_DOCUMENT_CHARS });
+      if (path === '/api/config' && req.method === 'GET') return json(200, { version: '1.4.0', features: {defects:true,release:true}, model: publicModelConfig(config), providers: MODEL_PROVIDERS, feishu: { configured: isFeishuReady(config), mode: auth.enabled() ? 'oauth' : manual ? 'manual' : 'none', oauth: auth.status() }, dimensions: DIMENSIONS, maxDocumentChars: MAX_DOCUMENT_CHARS });
       if (path === '/api/sample' && req.method === 'GET') return json(200, DEMO_DOCUMENT);
       const imageMatch = path.match(/^\/api\/tasks\/([a-f0-9-]{36})\/visuals\/(V\d{3,})\.png$/);
       if (imageMatch && req.method === 'GET') {
@@ -421,7 +448,7 @@ export function createApp({ requireLogin = true, directory = resolve(process.env
           if (current.revisionCopy?.revision === qualityOf(current).revision) return json(200, publicTask(store.get(current.revisionCopy.id), true));
           if (stale(current) && input.allowStale !== true) throw new AppError('报告快照已过期，请重新汇总或确认发布历史快照。',409);
           const { task: copy } = store.create({ mode: current.mode, sourceType: current.sourceType, title: current.title, kind: current.kind, projectId: current.projectId, versionId: current.versionId, reportFolderToken: current.reportFolderToken }, `revision-${id}-${qualityOf(current).revision}`);
-          Object.assign(copy, { options: current.options, source: current.source, report: current.report, generatedReport: current.generatedReport, quality: current.quality, execution: current.execution, executions:current.executions,release:current.release, usage: { calls: [] }, derivedFrom: id, visualOriginId: current.visualOriginId || id, status: 'completed', stage: '修订快照已创建，准备发布' });
+          Object.assign(copy, { options: current.options, source: current.source, report: current.report, generatedReport: current.generatedReport, quality: current.quality, execution: current.execution, executions:current.executions,release:current.release, learning:current.learning, usage: { calls: [] }, derivedFrom: id, visualOriginId: current.visualOriginId || id, status: 'completed', stage: '修订快照已创建，准备发布' });
           store.save(copy); store.change(id, t => { t.revisionCopy = { id: copy.id, revision: qualityOf(current).revision }; });
           launch(async () => { try { await publish(copy.id); } catch { /* publish persists errors */ } });
           return json(202, publicTask(store.get(copy.id), true));
@@ -542,7 +569,7 @@ export function createApp({ requireLogin = true, directory = resolve(process.env
         finally { await client.close(); }
       }
       if (req.method === 'GET') {
-        const assets = { '/execution.js':['execution.js','text/javascript'], '/flow.js':['flow.js','text/javascript'], '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/workspace.js': ['workspace.js', 'text/javascript'], '/overview.js': ['overview.js','text/javascript'], '/projects.js': ['projects.js', 'text/javascript'], '/styles.css': ['styles.css', 'text/css'], '/favicon.svg': ['favicon.svg', 'image/svg+xml'] };
+        const assets = { '/learning.js':['learning.js','text/javascript'], '/execution.js':['execution.js','text/javascript'], '/flow.js':['flow.js','text/javascript'], '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/workspace.js': ['workspace.js', 'text/javascript'], '/overview.js': ['overview.js','text/javascript'], '/projects.js': ['projects.js', 'text/javascript'], '/styles.css': ['styles.css', 'text/css'], '/favicon.svg': ['favicon.svg', 'image/svg+xml'] };
         if (assets[path]) { const [file, type] = assets[path]; res.setHeader('Content-Type', `${type}; charset=utf-8`); return res.end(await readFile(join(root, 'public', file))); }
       }
       throw new AppError('页面或接口不存在。', 404, 'NOT_FOUND');

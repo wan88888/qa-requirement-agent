@@ -23,7 +23,7 @@ export class Store {
     return Boolean(this.db.prepare('SELECT EXISTS(SELECT 1 FROM reviews) OR EXISTS(SELECT 1 FROM qa_entities) OR EXISTS(SELECT 1 FROM projects) AS present').get().present);
   }
   listEntities(kind) { return this.db.prepare('SELECT body FROM qa_entities WHERE kind = ? ORDER BY rowid DESC').all(kind).map(r => JSON.parse(r.body)); }
-  entity(id) { const row = this.db.prepare('SELECT body FROM qa_entities WHERE id = ?').get(id); if (!row) throw new AppError('执行计划不存在。', 404); return JSON.parse(row.body); }
+  entity(id) { const row = this.db.prepare("SELECT body FROM qa_entities WHERE id = ? AND kind='execution'").get(id); if (!row) throw new AppError('执行计划不存在。', 404); return JSON.parse(row.body); }
   saveEntity(value) { this.db.prepare('INSERT INTO qa_entities (id, kind, body) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET body=excluded.body').run(value.id, value.kind, JSON.stringify(value)); return value; }
   list() { return this.db.prepare('SELECT body FROM reviews ORDER BY rowid DESC').all().map(r => JSON.parse(r.body)); }
   get(id) {
