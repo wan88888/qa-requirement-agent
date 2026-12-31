@@ -1,8 +1,9 @@
+import {findings} from './design.js';
 const labels={pending:'待审核',accepted:'已采纳',dismissed:'不采纳',modified:'修改后采纳'};
 const decision=(task,id)=>task.quality.feedback[id]?.status||'pending';
-const origin=c=>c.manual?'手动编辑':c.reusedFrom?'历史复用':'AI 新增';
+const origin=c=>c.gap?'缺口补齐':c.manual?'手动编辑':c.reusedFrom?'历史复用':'AI 新增';
 export function filterCases(task,v){
-  return task.report.cases.filter(c=>(!v.module||v.module===c.module)&&(!v.priority||v.priority===c.priority)&&
+  return task.report.cases.filter(c=>(!v.ids||v.ids.includes(c.id))&&(!v.module||v.module===c.module)&&(!v.priority||v.priority===c.priority)&&
     (!v.status||v.status===decision(task,c.id))&&(!v.origin||(v.origin==='建议回归'?c.regression:v.origin===origin(c))));
 }
 export function createDesk({state,e,render,toast,api,follow}){
@@ -52,14 +53,14 @@ export function createDesk({state,e,render,toast,api,follow}){
   }
   function suite(t){
     const all=t.report.cases,list=filterCases(t,v);
-    const item=list.find(c=>c.id===v.id)||list[0];
+    const item=list.find(c=>c.id===v.id)||list.find(c=>t.checks?.blocked.includes(c.id))||list[0];
     v.id=item?.id;
     const modules=[...new Set(all.map(c=>c.module))];
     const select=(k,title,values)=>`<select data-suite-filter="${k}" aria-label="${title}"><option value="">${title}</option>${values.map(x=>`<option value="${e(x)}" ${v[k]===x?'selected':''}>${e(labels[x]||x)}</option>`).join('')}</select>`;
     const rows=modules.map(m=>{
       const sub=list.filter(c=>c.module===m);
       if(!sub.length)return '';
-      return `<details open><summary>${e(m)} · ${sub.length}</summary>${sub.map(c=>`<button type="button" class="v-case ${item.id===c.id?'picked':''}" data-desk-op="pick" data-ref="${c.id}"><small>${c.id} · ${c.priority} · ${labels[decision(t,c.id)]}</small>${e(c.title)}</button>`).join('')}</details>`;
+      return `<details open><summary>${e(m)} · ${sub.length}</summary>${sub.map(c=>`<button type="button" class="v-case ${item.id===c.id?'picked':''}" data-desk-op="pick" data-ref="${c.id}"><small>${c.id} · ${c.priority} · ${labels[decision(t,c.id)]}${t.checks?.blocked.includes(c.id)?' · 待核实':''}</small>${e(c.title)}</button>`).join('')}</details>`;
     }).join('');
     const pending=list.filter(c=>decision(t,c.id)==='pending');
     const canEdit=!t.derivedFrom&&item&&decision(t,item.id)==='pending';
@@ -67,15 +68,15 @@ export function createDesk({state,e,render,toast,api,follow}){
       <div class="v-head"><h2>用例工作台 <small>${all.length-t.qualitySummary.pendingItems} / ${all.length} 已审</small></h2>
       <div class="v-actions">${undo(t)}${t.derivedFrom?'':btn('＋ 新增用例','add')}${btn(v.full?'退出专注':'全屏专注','full')}</div></div>
       <div class="v-actions v-filters">${select('module','全部模块',modules)}${select('priority','优先级',['P0','P1','P2'])}
-      ${select('status','审核状态',Object.keys(labels))}${select('origin','全部来源',['AI 新增','历史复用','建议回归','手动编辑'])}
-      ${btn('清空筛选','reset')}${pending.length&&!t.derivedFrom?btn('批量审核 · '+pending.length,'batch'):''}</div>
+      ${select('status','审核状态',Object.keys(labels))}${select('origin','全部来源',['AI 新增','缺口补齐','历史复用','建议回归','手动编辑'])}
+      ${v.ids?'检查结果 · '+list.length:''}${btn('清空筛选','reset')}${pending.length&&!t.derivedFrom?btn('批量审核 · '+pending.length,'batch'):''}</div>
       ${item?`<div class="v-cols"><aside>${rows}</aside>
         <article><div class="v-actions"><span class="priority ${item.priority.toLowerCase()}">${item.priority}</span><small>${item.id} · ${e(item.category)} · ${origin(item)}${item.regression?' · 建议回归':''}</small></div>
         <h3>${e(item.title)}</h3><div class="v-actions">${canEdit?btn('编辑','edit',item.id):''}${t.derivedFrom?'':btn('复制','copy',item.id)}${canEdit?btn('删除草稿','delete',item.id):''}</div>
         <h4>前置条件</h4><p>${e(item.preconditions)||'无'}</p><h4>步骤与预期</h4>
         ${item.steps.map((s,i)=>`<div class="v-step"><strong>${i+1}. ${e(s.action)}</strong><p>${e(s.expected)}</p></div>`).join('')}
         ${item.assumptions.map(a=>'<p class="risk-note">'+e(a)+'</p>').join('')}</article>
-        <section><h4>审核与追溯</h4>${controls(t,item)}
+        <section><h4>审核与追溯</h4>${findings(t,item,e)}${controls(t,item)}
         <h4>需求依据</h4><p>${e(item.quote)||'缺少原文依据'}</p><small>${e(item.location)}${item.evidence!=='text'?' · 请核实':''}</small>
         ${(t.quality.links[item.id]||[]).map(id=>'<p>'+e(t.quality.requirements.find(r=>r.id===id)?.title)+'</p>').join('')}
         ${t.options?.reviewId?'<p><a href="#review/'+t.options.reviewId+'">来源评审 ↗</a></p>':''}
@@ -214,7 +215,7 @@ export function createDesk({state,e,render,toast,api,follow}){
         const items=filterCases(t,v).filter(c=>decision(t,c.id)==='pending');
         return dialog('批量审核 · '+items.length+' 条',`
           <p>仅包含筛选结果中的待审用例</p>
-          <div class="v-checks">${items.map(c=>`<label class="checkbox-label"><input type="checkbox" name="ids" value="${c.id}" checked>${c.id} · ${e(c.title)}${c.needsConfirmation?'（需澄清）':''}</label>`).join('')}</div>
+          <div class="v-checks">${items.map(c=>`<label class="checkbox-label"><input type="checkbox" name="ids" value="${c.id}" ${t.checks?.blocked.includes(c.id)?'':'checked'}>${c.id}${t.checks?.blocked.includes(c.id)?'（冲突待处理）':''} · ${e(c.title)}${c.needsConfirmation?'（需澄清）':''}</label>`).join('')}</div>
           <label>审核决定<select name="status" required><option value="">请选择</option><option value="accepted">采纳</option><option value="dismissed">不采纳</option></select></label>
           ${input('note','共同依据或原因','',true)}`,(form,m)=>save({action:'batch-feedback',targetIds:new FormData(form).getAll('ids'),note:form.elements.note.value,status:form.elements.status.value},m));
       }
@@ -228,5 +229,9 @@ export function createDesk({state,e,render,toast,api,follow}){
     remember();render();
     $('.v-suite')?.scrollIntoView({block:'start'});
   }
-  return {suite,controls,undo,load,restore,focusPending};
+  function pick(id,ids){
+    v={id,ids,full:v.full};remember();render();
+    $('.v-suite')?.scrollIntoView({block:'center'});
+  }
+  return {suite,controls,undo,load,restore,focusPending,pick,refresh:render};
 }

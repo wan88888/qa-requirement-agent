@@ -1,5 +1,6 @@
 // Project-local knowledge. Existing feedback and report snapshots are projections:
 // opening this page never rewrites a task or creates a database migration.
+import {checkSuite} from './case-checks.js';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { AppError, hash, maskBotLinks } from './review.js';
@@ -17,7 +18,7 @@ const digest=value=>hash(JSON.stringify(value));
 const critical=s=>/^(P0|S0|阻断|致命|严重|紧急)$/i.test(s);
 const stamp=()=>new Date().toISOString();
 // Keep case, numbers, step boundaries and quoted conditions significant.
-const caseKey=c=>digest([c.module,c.title,c.preconditions,c.steps.map(s=>[s.action,s.expected]),c.assumptions,c.quote]
+export const caseKey=c=>digest([c.module,c.title,c.preconditions,c.steps.map(s=>[s.action,s.expected]),c.assumptions,c.quote]
   .map(part=>typeof part==='string'?part.trim():part));
 const sourceKey=(t,target)=>({taskId:t.id,versionId:t.versionId,target});
 
@@ -40,6 +41,12 @@ function feedbackCandidates(tasks) {
   for(const t of tasks) {
     if(!t.quality)continue;
     const q=t.quality;
+    for(const x of t.design?.questions||[]){
+      if(!x.remember||x.status!=='answered'||x.inherited)continue;
+      const source=sourceKey(t,x.id);
+      items.push({key:digest([source,x.title,x.answer]),category:'decision',title:clean(x.title),module:'',content:clean(x.answer),
+        source:{...source,decision:'澄清',actor:x.actor,quote:clean(x.sources[0]?.quote).slice(0,320),time:x.time}});
+    }
     const original=new Map(t.generatedReport?targets({report:t.generatedReport}).map(x=>[x.id,x.value]):[]);
     for(const {id,title,value,fields} of targets(t)) {
       const f=q.feedback[id];
@@ -125,7 +132,9 @@ function library({tasks,runs}) {
   const cases=new Map();
   for(const t of tasks)if(t.kind==='cases') {
     const q=qualityOf(t);
+    const checks=checkSuite(t);
     for(const c of t.report.cases){
+      if(checks&&(checks.open||checks.blocked.includes(c.id)))continue;
       if(!accepted(q.feedback[c.id])||c.evidence!=='text'||!c.quote?.trim())continue;
       const key=caseKey(c);
       const item=cases.get(key)||{...c,key,context:citationContext(c.quote,t.source),source:sourceKey(t,c.id),count:0,regression:false};
@@ -140,7 +149,7 @@ function library({tasks,runs}) {
 function measurements({all,versions}) {
   return versions.map(version=>{
     const row={...version,reviewed:0,accepted:0,modified:0,dismissed:0,errors:0,issues:0,coverageBase:0,covered:0,
-      generated:0,duplicates:0,reused:0,calls:0,cost:0,unknown:0,hits:0,models:new Set()};
+      designs:[],generated:0,duplicates:0,reused:0,calls:0,cost:0,unknown:0,hits:0,models:new Set()};
     for(const t of all) {
       if(t.versionId!==version.id)continue;
       const u=usageSummary(t);
@@ -157,8 +166,15 @@ function measurements({all,versions}) {
         if(t.kind==='review'){row.issues++;if(f.falsePositive&&f.status==='dismissed')row.errors++;}
       }
       if(t.kind==='cases'){
+        if(t.design){
+          const checks=checkSuite(t);
+          row.designs.push({taskId:t.id,model:t.design.stages.find(x=>x.name==='test_cases'&&x.state==='completed')?.model,
+            accepted:t.report.cases.filter(c=>accepted(q.feedback[c.id])&&!c.manual&&!c.reusedFrom).length,
+            metrics:checks.metrics,missing:checks.unreviewed.length,gaps:checks.gaps.length,conflicts:checks.conflicts.length,
+            added:t.report.cases.filter(c=>c.gap).length,calls:u.calls,cost:u.unknown?null:u.estimatedUsd});
+        }
         const s=qualitySummary(t);
-        if(q.baselineComplete){row.coverageBase+=s.confirmedRequirements;row.covered+=s.coveredRequirements;}
+        if(q.baselineComplete&&s.coverage!==null){row.coverageBase+=s.confirmedRequirements;row.covered+=s.coveredRequirements;}
         row.generated+=t.learning?.generated??t.generatedReport?.cases?.length??t.report.cases.length;
         row.reused+=t.learning?.reused||0;row.duplicates+=t.learning?.duplicates||0;
       }
@@ -327,7 +343,7 @@ export function combineCases(raw,source,learning,normalize) {
   const seen=new Map(), unique=[];
   let duplicates=0;
   const add=c=>{
-    const key=caseKey(c);
+    const key=caseKey(c)+(c.blockId||'');
     if(seen.has(key)){duplicates++;return;}
     seen.set(key,c);unique.push(c);
   };

@@ -25,6 +25,11 @@ export function summarize(tasks, runs) {
     else if (['failed','uncertain','verify_failed'].includes(t.publish.status)) add('发布待处理','检查发布');
     else if (t.publish.outOfDate && t.revisionCopy?.revision !== t.qualitySummary.revision) add('飞书内容有新修订','查看修订');
     if (t.status !== 'completed') continue;
+    const a=t.designSummary;
+    if(a&&(a.open||a.blocked||a.gaps||a.waiting||a.pending||a.missing)){
+      const parts=[a.open&&a.open+' 待澄清',a.blocked&&a.blocked+' 条冲突',a.gaps&&a.gaps+' 个缺口',a.missing&&a.missing+' 未复评',a.waiting?'等待继续':a.pending?'范围待确认':''];
+      add(parts.filter(Boolean).join(' · '),'处理检查项');continue;
+    }
     const q = t.qualitySummary;
     if (t.kind === 'review') {
       if (q.pendingItems) add(q.pendingItems + ' 条意见待审核','审核意见');

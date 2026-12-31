@@ -19,7 +19,7 @@ export function trail(state,task,run) {
 }
 const pct=n=>n==null?'—':(n*100).toFixed(1)+'%';
 export function rollup(s,e) {
-  const cells=[['执行进度',s.executed+'/'+s.planned],['通过率',pct(s.passRate)],['去重通过率',pct(s.uniqueRate)],['复测通过率',pct(s.retestRate)],['关闭率',pct(s.closureRate)],['需求覆盖率',pct(s.coverage)]];
+  const cells=[['执行进度',s.executed+'/'+s.planned],['通过率',pct(s.passRate)],['去重通过率',pct(s.uniqueRate)],['复测通过率',pct(s.retestRate)],['关闭率',pct(s.closureRate)],['已确认需求关联覆盖',pct(s.coverage)]];
   return `<div class="rollup">${cells.map(([label,value])=>`<div><small>${label}</small><strong>${value}</strong></div>`).join('')}</div>
     <div class="roll-note">累计 ${s.attempts} 次执行 · 按用例集最新计划去重 ${s.unique} 条 · ${s.retested} 次复测${s.fetchedAt?' · 缺陷快照 '+e(new Date(s.fetchedAt).toLocaleString('zh-CN')):''}</div>
     ${s.alerts.length?`<div class="risk-note">${s.alerts.map(e).join('　·　')}</div>`:''}`;

@@ -95,7 +95,7 @@ function missing(a,b){
     counts.set(line,counts.get(line)-1);return false;
   });
 }
-export function compareDocument(task,fresh,tasks) {
+export function compareDocument(task,fresh,tasks,visual=null) {
   const lines=src=>src.blocks.filter(b=>b.kind!=='visual').map(b=>b.text);
   const old=lines(task.source),now=lines(fresh);
   const removed=missing(old,now),added=missing(now,old);
@@ -105,10 +105,11 @@ export function compareDocument(task,fresh,tasks) {
       suite.status!=='completed'||suite.source?.url!==task.source.url)continue;
     for(const c of suite.report.cases){
       const before=c.quote&&citationContext(c.quote,suite.source);
-      if(suite.source.fingerprint!==fresh.fingerprint&&(c.evidence!=='text'||!before||before!==citationContext(c.quote,fresh)))
+      const visualImpact=c.evidence==='visual'&&visual&&(visual.changed.length||visual.unknown.length||suite.source.visualFingerprint!==task.source.visualFingerprint);
+      if(visualImpact||suite.source.fingerprint!==fresh.fingerprint&&(c.evidence!=='text'||!before||before!==citationContext(c.quote,fresh)))
         affected.push({taskId:suite.id,id:c.id,title:c.title});
     }
   }
-  return {changed:task.source.fingerprint!==fresh.fingerprint,added:added.slice(0,50),removed:removed.slice(0,50),
+  return {visual,changed:task.source.fingerprint!==fresh.fingerprint,added:added.slice(0,50),removed:removed.slice(0,50),
     addedCount:added.length,removedCount:removed.length,affected};
 }

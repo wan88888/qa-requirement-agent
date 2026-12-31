@@ -1,3 +1,4 @@
+import {designOptions,designPanel,bindDesign} from './design.js';
 import {createDesk} from './desk.js';
 import {connectCenter,resumeKey} from './center.js';
 import {suggestFields} from './wizard.js';
@@ -182,8 +183,9 @@ function qaForm(kind) {
           ${memoryHint()}
           ${!cases?`<label class="checkbox-label"><input type="checkbox" name="analyze" ${!d.statsOnly?'checked':''}>调用 AI 分析风险</label>`:''}
           ${cases&&state.scope?`<label class="checkbox-label"><input type="checkbox" name="incremental" ${d.incremental?'checked':''}>复用历史用例，仅生成增量</label>`:''}
+          ${cases?designOptions(d,false,review?.options?.designMode==='enhanced'):''}
           ${cases && !review ? `<label class="checkbox-label"><input name="includeVisuals" type="checkbox" ${d.includeVisuals ? 'checked' : ''}>分析图片、原型图与画板流程图</label>` : ''}
-          <label class="checkbox-label"><input name="autoPublish" type="checkbox" ${d.autoPublish ? 'checked' : ''}>生成后自动发布到飞书${cases ? '思维笔记' : '云文档'}</label>
+          <label class="checkbox-label"><input name="autoPublish" type="checkbox" ${d.autoPublish ? 'checked' : ''}>${cases&&d.enhanced?'全部审核后':'生成后'}自动发布到飞书${cases ? '思维笔记' : '云文档'}</label>
         </div>
         ${missing.length ? `<div class="inline-notice"><span>${cases?'发布思维笔记':'读取缺陷'}需补充 ${missing.map(escape).join('、')}。<a href="#settings">前往连接设置</a></span></div>` : ''}
         ${state.error ? `<div class="error-box" role="alert">${escape(state.error)}</div>` : ''}
@@ -231,11 +233,11 @@ function caseProgress(task) {
 }
 function qaReport(task) {
   const r = { ...task.report, limitations: task.report.limitations.map(l=>l.replace('用例为 AI 草稿，未执行测试；','用例为 AI 草稿，执行结果请查看对应计划。')).filter(l => !(task.execution||task.release) || !l.startsWith('没有测试执行数据，无法计算')) }, cases = task.kind === 'cases';
-  return `<a class="back-link" href="#history">← 返回任务记录</a><div class="page-heading"><div><div class="eyebrow">${kindLabel(task.kind)}</div><h1>${escape(task.title)}</h1><p>${escape(r.conclusion)}</p></div><div class="report-buttons"><a class="button secondary" href="/api/tasks/${task.id}/export?format=markdown">导出 Markdown</a><a class="button secondary" href="/api/tasks/${task.id}/export?format=json">JSON</a>${task.publish.status !== 'published' ? `<button class="button primary" data-action="publish" ${task.status === 'publishing' || ['uncertain', 'creating'].includes(task.publish.status) ? 'disabled' : ''}>${task.publish.url ? '继续写入与核验' : cases ? '发布原生思维笔记' : '创建飞书云文档'}</button>` : ''}</div></div>${publishStatus(task)}${nextStep(task)}
+  return `<a class="back-link" href="#history">← 返回任务记录</a><div class="page-heading"><div><div class="eyebrow">${kindLabel(task.kind)}</div><h1>${escape(task.title)}</h1><p>${escape(r.conclusion)}</p></div><div class="report-buttons"><a class="button secondary" href="/api/tasks/${task.id}/export?format=markdown">导出 Markdown</a><a class="button secondary" href="/api/tasks/${task.id}/export?format=json">JSON</a>${task.publish.status !== 'published' ? `<button class="button primary" data-action="publish" ${(!task.publish.url&&task.designGate)||task.status!=='completed' || ['uncertain', 'creating'].includes(task.publish.status) ? 'disabled' : ''}>${task.publish.url ? '继续写入与核验' : cases ? '发布原生思维笔记' : '创建飞书云文档'}</button>` : ''}</div></div>${publishStatus(task)}${nextStep(task)}
   ${task.release?`<section class="panel qa-summary"><div class="desk-bar"><h2>执行汇总 · ${task.executions.length} 个计划</h2><button type="button" data-action="recompute" class="text-button">重新汇总 →</button></div>${rollup(task.release,escape)}${task.stale?'<p class="risk-note">执行或缺陷快照已变化，请重新汇总。</p>':''}</section>`:''}
-  ${cases && !task.publish.url ? `<details class="panel qa-summary" data-persist="publish-destination" ><summary>思维笔记发布位置</summary><label class="field-label" for="publish-mode">发布方式</label><select id="publish-mode"><option value="wiki" ${!task.options?.targetMindnoteUrl ? 'selected' : ''}>在知识库节点下新建</option><option value="existing" ${task.options?.targetMindnoteUrl ? 'selected' : ''}>写入已有原生思维笔记</option></select><div id="publish-wiki-fields" ${task.options?.targetMindnoteUrl ? 'hidden' : ''}><label class="field-label" for="publish-parent">知识库父节点链接</label><input id="publish-parent" type="url" value="${escape(task.options?.parentUrl || '')}" style="width:100%"></div><div id="publish-existing-fields" ${!task.options?.targetMindnoteUrl ? 'hidden' : ''}><label class="field-label" for="publish-target">原生思维笔记链接</label><input id="publish-target" type="url" value="${escape(task.options?.targetMindnoteUrl || '')}" style="width:100%"></div><p class="field-help">已有笔记会新增独立用例分支，保留原有内容；新建笔记需要知识库父节点的创建子节点权限。</p></details>` : ''}
-  <section class="panel qa-summary"><h2>${cases ? `${r.cases.length} 条测试用例 · ${r.cases.filter(c => c.needsConfirmation).length} 条需澄清` : `版本 ${escape(task.source.version)} · ${r.stats.total} 条缺陷`}</h2><p>${escape(r.summary)}</p>${cases ? '' : `<p>已关闭 ${r.stats.closed} · 其他状态 ${r.stats.unclosed} · 关闭定义：${r.stats.closedStatuses.map(escape).join('、')}</p><p class="field-help">读取时间：${date(task.source.fetchedAt)} · 可见记录扫描 ${task.source.scanned} 条 · 版本字段 ${escape(task.source.mapping.version)}</p>`}<details><summary>数据范围与局限</summary>${r.limitations.map(l => `<p>${escape(l)}</p>`).join('')}</details></section>
-  ${cases ? `${desk.suite(task)}<details class="panel qa-summary"><summary>执行计划与文档快照 · ${escape(coverageText(task.source))}</summary>${caseProgress(task)}${visualResources(task)}</details>` : `<div class="qa-field-grid">${[['byStatus', '状态分布'], ['bySeverity', '严重程度'], ['byModule', '模块分布']].map(([key, label]) => `<section class="panel qa-summary"><h2>${label}</h2>${Object.entries(r.stats[key]).map(([k, v]) => `<p>${escape(k)} <strong>${v}</strong></p>`).join('')}</section>`).join('')}</div><section class="panel qa-summary"><h2>${task.options?.statsOnly?'缺陷明细':'AI 风险分析 · 待人工确认'}</h2>${task.options?.statsOnly?'':r.risks.map(risk => `<article class="qa-case"><h3>${escape(risk.title)}</h3><p>${escape(risk.analysis)}</p><p>建议：${escape(risk.recommendation)}</p><p class="field-help">缺陷依据：${risk.recordIds.map(escape).join('、')}</p></article>`).join('') || '<p>模型未提出额外风险，不代表版本可发布。</p>'}<details><summary>缺陷快照明细</summary>${task.source.records.map(b => `<p>${escape(b.id)} · ${escape(b.title)} · ${escape(b.status)} · ${escape(b.severity)}</p>`).join('')}</details></section>`}`;
+  ${cases && !task.publish.url && !task.designGate ? `<details class="panel qa-summary" data-persist="publish-destination" ><summary>思维笔记发布位置</summary><label class="field-label" for="publish-mode">发布方式</label><select id="publish-mode"><option value="wiki" ${!task.options?.targetMindnoteUrl ? 'selected' : ''}>在知识库节点下新建</option><option value="existing" ${task.options?.targetMindnoteUrl ? 'selected' : ''}>写入已有原生思维笔记</option></select><div id="publish-wiki-fields" ${task.options?.targetMindnoteUrl ? 'hidden' : ''}><label class="field-label" for="publish-parent">知识库父节点链接</label><input id="publish-parent" type="url" value="${escape(task.options?.parentUrl || '')}" style="width:100%"></div><div id="publish-existing-fields" ${!task.options?.targetMindnoteUrl ? 'hidden' : ''}><label class="field-label" for="publish-target">原生思维笔记链接</label><input id="publish-target" type="url" value="${escape(task.options?.targetMindnoteUrl || '')}" style="width:100%"></div><p class="field-help">已有笔记会新增独立用例分支，保留原有内容；新建笔记需要知识库父节点的创建子节点权限。</p></details>` : ''}
+  ${task.design?'':`<section class="panel qa-summary"><h2>${cases ? `${r.cases.length} 条测试用例 · ${r.cases.filter(c => c.needsConfirmation).length} 条需澄清` : `版本 ${escape(task.source.version)} · ${r.stats.total} 条缺陷`}</h2><p>${escape(r.summary)}</p>${cases ? '' : `<p>已关闭 ${r.stats.closed} · 其他状态 ${r.stats.unclosed} · 关闭定义：${r.stats.closedStatuses.map(escape).join('、')}</p><p class="field-help">读取时间：${date(task.source.fetchedAt)} · 可见记录扫描 ${task.source.scanned} 条 · 版本字段 ${escape(task.source.mapping.version)}</p>`}<details><summary>数据范围与局限</summary>${r.limitations.map(l => `<p>${escape(l)}</p>`).join('')}</details></section>`}
+  ${cases ? `${designPanel(task,escape)}${task.design?.waiting?'':desk.suite(task)}<details class="panel qa-summary"><summary>执行计划与文档快照 · ${escape(coverageText(task.source))}</summary>${caseProgress(task)}${visualResources(task)}</details>` : `<div class="qa-field-grid">${[['byStatus', '状态分布'], ['bySeverity', '严重程度'], ['byModule', '模块分布']].map(([key, label]) => `<section class="panel qa-summary"><h2>${label}</h2>${Object.entries(r.stats[key]).map(([k, v]) => `<p>${escape(k)} <strong>${v}</strong></p>`).join('')}</section>`).join('')}</div><section class="panel qa-summary"><h2>${task.options?.statsOnly?'缺陷明细':'AI 风险分析 · 待人工确认'}</h2>${task.options?.statsOnly?'':r.risks.map(risk => `<article class="qa-case"><h3>${escape(risk.title)}</h3><p>${escape(risk.analysis)}</p><p>建议：${escape(risk.recommendation)}</p><p class="field-help">缺陷依据：${risk.recordIds.map(escape).join('、')}</p></article>`).join('') || '<p>模型未提出额外风险，不代表版本可发布。</p>'}<details><summary>缺陷快照明细</summary>${task.source.records.map(b => `<p>${escape(b.id)} · ${escape(b.title)} · ${escape(b.status)} · ${escape(b.severity)}</p>`).join('')}</details></section>`}`;
 }
 
 function recent(kind) {
@@ -247,9 +249,9 @@ function home() {
   <section class="panel qa-form-panel"><form id="review-form"><div class="qa-form-body"><div>${formSource()}</div>
   ${!state.config.model.configured || !state.config.feishu.configured ? `<div class="inline-notice">${icon('info', 17)}<span>${!state.config.model.configured ? '请先配置 AI 模型。' : ''}${!state.config.feishu.configured ? '请先完成飞书授权。' : ''}<a href="#settings">前往连接设置</a></span></div>` : ''}
   <div class="review-options">
-    ${memoryHint()}<label class="checkbox-label"><input type="checkbox" name="includeVisuals" ${state.draft.includeVisuals !== false ? 'checked' : ''}>分析图片、原型图与画板流程图</label>
+    ${memoryHint()}${designOptions(state.draft,true)}<label class="checkbox-label"><input type="checkbox" name="includeVisuals" ${state.draft.includeVisuals !== false ? 'checked' : ''}>分析图片、原型图与画板流程图</label>
     ${state.config.model.configured && !state.config.model.vision ? '<p class="field-help">当前模型未启用视觉输入。<a href="#settings">查看连接设置</a></p>' : ''}
-    <label class="checkbox-label"><input type="checkbox" name="autoPublish" ${state.draft.autoPublish ? 'checked' : ''} ${!state.config.feishu.configured ? 'disabled' : ''}>评审完成后创建独立飞书报告</label>
+    <label class="checkbox-label"><input type="checkbox" name="autoPublish" ${state.draft.autoPublish ? 'checked' : ''} ${!state.config.feishu.configured ? 'disabled' : ''}>${state.draft.enhanced?'澄清和审核后':'评审完成后'}创建独立飞书报告</label>
   </div>
   </div>${state.error ? `<div class="error-box" role="alert">${icon('alert', 18)} ${escape(state.error)}</div>` : ''}
   <div class="form-bottom"><a class="text-button" href="#standards">评审标准</a><button type="submit" class="button primary" ${state.busy || !state.config.model.configured || !state.config.feishu.configured || state.config.feishu.oauth.pending ? 'disabled' : ''}>${state.busy ? '正在创建…' : '开始评审'} ${icon('arrow',17)}</button></div></form></section>${recent('review')}`;
@@ -299,7 +301,7 @@ function publishStatus(task) {
 }
 
 function nextStep(t) {
-  if (!t.report || t.status!=='completed') return '';
+  if (!t.report || t.status!=='completed'||t.checks?.open||t.design?.waiting||t.kind==='cases'&&t.design&&!t.design.confirmed) return '';
   const s=t.qualitySummary;
   let label,action;
   if (t.kind==='review' && t.sourceType==='feishu') {
@@ -307,7 +309,7 @@ function nextStep(t) {
     action=`<a class="button primary" href="#cases/from/${t.id}">生成测试用例 ${icon('arrow',15)}</a>`;
   } else if (t.kind==='cases') {
     label=`${t.options?.reviewId?`<a class="text-button" href="#review/${t.options.reviewId}">来源评审 · 修订 ${t.options.reviewRevision}</a> · `:''}已采纳 ${s.adoptedItems} / ${t.report.cases.length} 条用例`;
-    action=s.adoptedItems?`<a class="button primary" href="#runs/from/${t.id}">创建执行计划 ${icon('arrow',15)}</a>`:'';
+    action=s.adoptedItems&&(!t.design||t.report.cases.some(c=>['accepted','modified'].includes(t.quality.feedback[c.id]?.status)&&!t.checks.blocked.includes(c.id)))?`<a class="button primary" href="#runs/from/${t.id}">创建执行计划 ${icon('arrow',15)}</a>`:'';
   } else if (t.execution) {
     const r=t.executionSummary;
     label=`执行快照 · ${escape(t.execution.environment)} / ${escape(t.execution.build)} · ${r.passed} 通过 · ${r.failed} 失败 · ${r.blocked} 阻塞 · ${r.not_run} 未执行 · ${r.skipped} 跳过`;
@@ -324,11 +326,11 @@ function nextStep(t) {
   return `<div class="flow-next"><span>${label}</span><div>${t.kind!=='bugs'?'<button class="text-button" data-action="focus-quality">人工审核</button>':''}${action}</div></div>`;
 }
 function reportPage(task) {
-  if (!task.report) return progress(task);
+  if (!task.report||task.design&&task.status==='reviewing') return progress(task);
   if (['cases', 'bugs'].includes(task.kind)) return qaReport(task);
   const r = task.report;
-  return `<a href="#history" class="back-link">${icon('back', 15)} 返回评审记录</a><div class="page-heading report-heading"><div><div class="report-eyebrow"><span class="tag ${task.mode === 'demo' ? 'demo' : ''}">${task.mode === 'demo' ? '演示报告' : 'AI 评审'}</span><span>${date(task.createdAt)}</span><span>·</span><span>${task.id.slice(0, 8)}</span></div><h1>${escape(task.title)}</h1><p>需求评审报告 <span class="report-subtle">/ 基于原文证据的初审意见</span></p></div><div class="report-buttons"><a class="button secondary" href="/api/tasks/${task.id}/export?format=markdown">${icon('download', 16)} 导出 Markdown</a><a class="button icon-button" href="/api/tasks/${task.id}/export?format=json" title="导出 JSON" aria-label="导出 JSON">{ }</a>${task.mode === 'live' && task.publish.status !== 'published' ? `<button class="button primary" data-action="publish" ${!state.config.feishu.configured || task.status === 'publishing' || task.publish.status === 'uncertain' ? 'disabled' : ''}>${icon('external', 16)} ${task.publish.url ? '重新核验' : '生成飞书报告'}</button>` : ''}</div></div>
-  ${task.mode === 'demo' ? `<div class="demo-banner">${icon('info', 18)}<span>这是<strong>本地规则生成的演示报告</strong>，用于体验流程；未调用真实模型，也未创建飞书文档。</span><a href="#settings">配置真实评审 ${icon('arrow', 14)}</a></div>` : ''}${publishStatus(task)}${nextStep(task)}
+  return `<a href="#history" class="back-link">${icon('back', 15)} 返回评审记录</a><div class="page-heading report-heading"><div><div class="report-eyebrow"><span class="tag ${task.mode === 'demo' ? 'demo' : ''}">${task.mode === 'demo' ? '演示报告' : 'AI 评审'}</span><span>${date(task.createdAt)}</span><span>·</span><span>${task.id.slice(0, 8)}</span></div><h1>${escape(task.title)}</h1><p>需求评审报告 <span class="report-subtle">/ 基于原文证据的初审意见</span></p></div><div class="report-buttons"><a class="button secondary" href="/api/tasks/${task.id}/export?format=markdown">${icon('download', 16)} 导出 Markdown</a><a class="button icon-button" href="/api/tasks/${task.id}/export?format=json" title="导出 JSON" aria-label="导出 JSON">{ }</a>${task.mode === 'live' && task.publish.status !== 'published' ? `<button class="button primary" data-action="publish" ${(!task.publish.url&&task.designGate)||!state.config.feishu.configured || task.status === 'publishing' || task.publish.status === 'uncertain' ? 'disabled' : ''}>${icon('external', 16)} ${task.publish.url ? '重新核验' : '生成飞书报告'}</button>` : ''}</div></div>
+  ${task.mode === 'demo' ? `<div class="demo-banner">${icon('info', 18)}<span>这是<strong>本地规则生成的演示报告</strong>，用于体验流程；未调用真实模型，也未创建飞书文档。</span><a href="#settings">配置真实评审 ${icon('arrow', 14)}</a></div>` : ''}${publishStatus(task)}${nextStep(task)}${designPanel(task,escape)}
   <section class="report-summary"><div class="conclusion"><span class="summary-eyebrow">总体结论</span><h2>${r.conclusion}</h2><p>${escape(r.summary)}</p><div class="validation-line">${icon('shield', 15)} ${r.validation.verified} 条正文引用已核验 <span>·</span> ${r.validation.visual || 0} 条视觉引用待复核 <span>·</span> ${r.validation.downgraded} 条降级为待澄清 <span>·</span> 意见需人工确认</div></div><div class="report-counts">${[['P0', '关键问题'], ['P1', '重要问题'], ['P2', '优化与澄清']].map(([p, label]) => `<button class="report-count ${p.toLowerCase()} ${state.priority === p ? 'chosen' : ''}" data-priority="${p}"><span>${p} ${label}</span><strong>${r.counts[p]}</strong><small>条评审意见</small></button>`).join('')}</div></section>
   ${task.source.unsupported.length ? `<div class="inline-notice">${icon('info', 16)} ${task.source.unsupported.map(escape).join('；')}。请按下方资源清单确认实际覆盖范围。</div>` : ''}
   ${visualResources(task)}
@@ -441,6 +443,7 @@ const learning=createLearning({state,api,escape,toast,render,date,link});
 const workspace = createWorkspace({ api, state, escape, render, navigate, toast });
 
 const desk=createDesk({state,e:escape,api,toast,render,follow:workspace.follow});
+bindDesign({state,api,desk,workspace,schedulePoll,toast});
 connectCenter({state,e:escape,api,again:t=>{retryTask={...t,kind:'review'};navigate(link('home'));}});
 const projects = createProjects({ state,api, escape, navigate, render, toast, onUpdate:project=>Object.assign(state.projects.find(p=>p.id===project.id),project) });
 
@@ -469,6 +472,11 @@ function initializeDrafts(scope, page, from) {
       }
     }
   }
+  const source=from?.options||retry?.options;
+  Object.assign(page==='cases'?qaDraft.cases:state.draft,{
+    enhanced:source?.designMode?source.designMode==='enhanced':!!d?.enhanced,
+    aiReview:source?.aiReview??!!d?.aiReview,autoGap:source?.autoGap??!!d?.autoGap
+  });
   state.fromId = from?.id;
   if (page === 'cases') {
     const review = from || state.tasks.find(t=>t.id===qaDraft.cases.reviewId);
@@ -490,6 +498,7 @@ function initializeDrafts(scope, page, from) {
 }
 
 function render() {
+  if(state.selected?.design&&['publishing','reviewing'].includes(state.selected.status))schedulePoll();
   if (!state.login?.authenticated) { if (state.login) $('#app').innerHTML = loginPage(); return; }
   if (!state.config) return;
   const path = route();
@@ -674,6 +683,7 @@ function schedulePoll(attempt = 0) {
 }
 
 async function submit(input) {
+  if(input.kind!=='bugs')input.designMode=input.enhanced?'enhanced':'quick';
   if (state.loadedPath !== route()) return;
   const generation = routeGeneration;
   if (state.scope) Object.assign(input, {projectRevision:state.scope.project.revision,projectId:state.scope.project.id, versionId:state.scope.version.id});
@@ -762,6 +772,10 @@ document.addEventListener('input', event => {
 });
 document.addEventListener('change', async event => {
   const el = event.target;
+  if(el.hasAttribute('data-design-option')){
+    const target=el.closest('#qa-form')?qaDraft.cases:state.draft;
+    target[el.name]=el.checked;return render();
+  }
   if(el.id==='pending-only'){state.pendingOnly=el.checked;render();return;}
   if (el.id==='scope-project') return switchScope(el.value);
   if (el.id==='scope-version') return switchScope(state.scope.project.id,el.value);

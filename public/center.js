@@ -26,10 +26,12 @@ export function nextAction(g){
   const retest=g.runs.find(r=>r.defectInfo.retest.length);
   if(retest)return ['待复测','run/'+retest.id,'retest'];
   if(review&&!done(review))return [review.status==='failed'?'查看原因':'评审中','review/'+review.id];
+  if(review?.designSummary?.open)return ['处理澄清','review/'+review.id];
   if(review?.qualitySummary.pendingItems)return ['审核意见','review/'+review.id];
   if(review&&(!suite||suite.createdAt<review.createdAt||suite.options?.reviewId===review.id&&suite.options.reviewRevision!==review.qualitySummary.revision))return ['生成用例','cases/from/'+review.id];
   if(!suite)return [];
   if(!done(suite))return [suite.status==='failed'?'查看原因':'生成中','review/'+suite.id];
+  if(suite.designSummary&&(suite.designSummary.pending||suite.designSummary.blocked||suite.designSummary.waiting||suite.designSummary.open))return ['处理增强检查','review/'+suite.id];
   if(suite.qualitySummary.pendingItems||!suite.qualitySummary.adoptedItems)return ['审核用例','review/'+suite.id];
   if(!run||run.qualityRevision!==suite.qualitySummary.revision)return ['创建计划','runs/from/'+suite.id];
   const active=g.runs.find(r=>r.taskId===suite.id&&(r.summary.not_run||r.summary.blocked||r.summary.failed||r.defectInfo.pendingReview?.length));
@@ -53,7 +55,7 @@ export function center(state,e,date) {
       ${track('计划与缺陷',g.runs,r=>r.build+' · '+r.defectInfo.linked+' 关联 / '+r.defectInfo.retest.length+' 待复测',true)}
       ${track('关联版本报告',g.reports,t=>date(t.createdAt)+' · '+(done(t)?'查看':'任务详情'))}</div>
       <div class="v-actions"><a href="${e(g.url)}" target="_blank" rel="noreferrer">飞书原文 ↗</a>
-      ${base?`<button data-compare="${base.id}">检查正文变化</button><button data-again="${base.id}">重新评审</button>`:''}</div>
+      ${base?`<button data-compare="${base.id}">${base.hasVisuals?'检查正文与图像':'检查正文变化'}</button><button data-again="${base.id}">重新评审</button>`:''}</div>
       <div data-impact aria-live="polite"></div></details>
       <a class="text-button" ${focus?'data-focus-list="'+focus+'"':''} href="#${path}">${label} →</a></article>`;
   });
@@ -73,12 +75,13 @@ export function connectCenter({api,e,state,again}){
     if(!btn)return;
     if(btn.dataset.again)return again(state.tasks.find(t=>t.id===btn.dataset.again));
     const output=btn.closest('details').querySelector('[data-impact]');
-    btn.disabled=true;output.textContent='正在只读检查飞书正文…';
+    const includeVisuals=!!state.tasks.find(t=>t.id===btn.dataset.compare)?.hasVisuals;
+    btn.disabled=true;output.textContent=includeVisuals?'正在比对正文及图片、画板，不调用模型…':'正在只读检查飞书正文…';
     try{
-      const d=await api('/tasks/'+btn.dataset.compare+'/compare',{method:'POST',body:'{}'});
-      output.innerHTML=(d.changed||d.affected.length?`<p>${d.changed?'新增 '+d.addedCount+' 行 · 删除 '+d.removedCount+' 行':'与最近快照正文一致，早期用例依据已变化'} · ${d.affected.length} 条用例需复核</p>
+      const d=await api('/tasks/'+btn.dataset.compare+'/compare',{method:'POST',body:JSON.stringify({includeVisuals})});
+      output.innerHTML=(d.changed||d.affected.length?`<p>${d.changed?'新增 '+d.addedCount+' 行待核对设计 · 删除 '+d.removedCount+' 行':'与最近快照正文一致，早期用例依据已变化'} · ${d.affected.length} 条用例需复核</p>
         ${d.affected.map(c=>`<a href="#review/${c.taskId}" data-case-jump="${c.id}">${c.id} · ${e(c.title)} ↗</a>`).join(' ')}
-        <details><summary>查看差异（各最多 50 行）</summary>${d.removed.map(s=>'<p class="risk-note">− '+e(s)+'</p>').join('')}${d.added.map(s=>'<p>＋ '+e(s)+'</p>').join('')}</details>`:'与最近快照正文一致。')+'<small>按正文行和引用上下文检查，图像内容及未引用的新规则需另行复核。</small>';
+        <details><summary>查看差异（各最多 50 行）</summary>${d.removed.map(s=>'<p class="risk-note">− '+e(s)+'</p>').join('')}${d.added.map(s=>'<p>＋ '+e(s)+'</p>').join('')}</details>`:'与最近快照正文一致。')+(d.visual?'<small>图片和画板变化 '+d.visual.changed.length+' 项 · 无法比对 '+d.visual.unknown.length+' 项。请重新核实受影响范围。</small>':'<small>仅对比正文，图像内容未核对。</small>');
     }catch(err){output.textContent=err.message;}finally{btn.disabled=false;}
   });
 }

@@ -1,3 +1,4 @@
+import {gate,checkSuite} from './case-checks.js';
 import { randomUUID } from 'node:crypto';
 import { AppError, hash } from './review.js';
 export const decisions = ['pending', 'accepted', 'modified', 'dismissed'];
@@ -26,11 +27,12 @@ export function qualitySummary(task) {
   const q = qualityOf(task), all = targets(task);
   const confirmed = q.requirements.filter(r => r.status === 'confirmed');
   const cases = task.report?.cases || [];
-  const covered = confirmed.filter(r => cases.some(c => adopted(q.feedback[c.id]) && q.links[c.id]?.includes(r.id)));
+  const checks=checkSuite(task);
+  const covered = confirmed.filter(r => cases.some(c => adopted(q.feedback[c.id]) && !checks?.blocked.includes(c.id) && q.links[c.id]?.includes(r.id)));
   const items = task.report?.cases || task.report?.issues || [];
   const pending = items.filter(item => !q.feedback[item.id] || q.feedback[item.id].status === 'pending');
   return { pendingItems: pending.length, pendingP0: pending.filter(i => i.priority === 'P0').length,
-    adoptedItems: items.filter(item => adopted(q.feedback[item.id])).length, revision: q.revision, total: all.length, reviewed: all.filter(t => q.feedback[t.id] && q.feedback[t.id].status !== 'pending').length, adopted: all.filter(t => adopted(q.feedback[t.id])).length, rejected: all.filter(t => q.feedback[t.id]?.status === 'dismissed').length, confirmedRequirements: confirmed.length, coveredRequirements: covered.length, coverage: confirmed.length && q.baselineComplete ? covered.length / confirmed.length : null, baselineComplete: q.baselineComplete, unlinkedCases: cases.filter(c => !q.links[c.id]?.length).length };
+    adoptedItems: items.filter(item => adopted(q.feedback[item.id])).length, revision: q.revision, total: all.length, reviewed: all.filter(t => q.feedback[t.id] && q.feedback[t.id].status !== 'pending').length, adopted: all.filter(t => adopted(q.feedback[t.id])).length, rejected: all.filter(t => q.feedback[t.id]?.status === 'dismissed').length, confirmedRequirements: confirmed.length, coveredRequirements: covered.length, coverage: confirmed.length && q.baselineComplete && !(task.kind==='cases'&&checks?.partial) ? covered.length / confirmed.length : null, baselineComplete: q.baselineComplete, unlinkedCases: cases.filter(c => !q.links[c.id]?.length).length };
 }
 export function mutateQuality(task, input, otherTask) {
   object(input);
@@ -87,7 +89,9 @@ export function mutateQuality(task, input, otherTask) {
     if (task.kind === 'bugs') throw new AppError('缺陷报告请关联执行计划。');
     if (!['pending', 'confirmed', 'excluded'].includes(input.status)) throw new AppError('需求状态无效。');
     const quote = text(input.quote, '需求依据', 5000);
-    const block = task.source.blocks.find(b => b.text.includes(quote));
+    const previous=task.quality?.requirements.find(r=>r.id===input.requirementId);
+    const matches=task.source.blocks.filter(b=>b.text.includes(quote));
+    const block=matches.find(b=>b.id===previous?.blockId)||matches[0];
     if (!block) throw new AppError('需求依据必须能在本次文档快照中定位。');
     if (input.status !== 'pending' && !note) throw new AppError('确认或排除需求时请填写说明。');
     const id = input.requirementId || `R-${randomUUID().slice(0,8)}`;
@@ -104,6 +108,7 @@ export function mutateQuality(task, input, otherTask) {
   } else if (input.action === 'import-baseline') {
     if (!otherTask?.source?.fingerprint || otherTask.source.fingerprint !== task.source?.fingerprint || otherTask.source?.url !== task.source?.url || otherTask.id === task.id) throw new AppError('只能复用同一文档、相同正文快照的其他任务基线。');
     if (q.requirements.some(r => r.status !== 'pending') || Object.keys(q.links).length) throw new AppError('当前基线已有人工修改或关联，不能覆盖。');
+    if(task.design&&otherTask.source.visualFingerprint!==task.source.visualFingerprint)throw new AppError('视觉快照不同，请重新确认范围。',409);
     const other = qualityOf(otherTask);
     q.requirements = structuredClone(other.requirements); q.baselineComplete = false;
     q.importedFrom = otherTask.id;
@@ -151,10 +156,16 @@ export function createRun(task, input) {
   object(input);
   if (task.kind !== 'cases' || task.status !== 'completed' || !task.report?.cases?.length) throw new AppError('请选择已完成的测试用例任务。');
   const q = qualityOf(task);
-  if (input.qualityRevision !== undefined) revision(q.revision, input.qualityRevision);
-  const cases = task.report.cases.filter(c => adopted(q.feedback[c.id]));
+  if (task.design||input.qualityRevision !== undefined) revision(q.revision, input.qualityRevision);
+  const reason=gate(task,{subset:true});
+  if(reason)throw new AppError(reason,409);
+  const checks=checkSuite(task);
+  const cases = task.report.cases.filter(c => adopted(q.feedback[c.id])&&!checks?.blocked.includes(c.id));
+  const designSnapshot=checks?{metrics:checks.metrics,points:task.design.points.filter(p=>p.status==='confirmed'),
+    links:Object.fromEntries(cases.map(c=>[c.id,task.design.links[c.id]])),
+    excluded:task.report.cases.filter(c=>!cases.includes(c)).map(c=>c.id),unreviewed:checks.unreviewed}:undefined;
   if (!cases.length) throw new AppError('请先审核并采纳要执行的用例。执行计划只包含已采纳用例。');
-  return { id: randomUUID(), kind: 'execution', revision: 0, projectId: task.projectId, versionId: task.versionId, taskId: task.id, title: task.title, version: text(input.version, '版本', 150), environment: text(input.environment, '环境', 150), build: text(input.build, '构建号', 150), owner: text(input.owner, '负责人', 100), createdAt: now(), updatedAt: now(), sourceFingerprint: task.source.fingerprint, sourceUrl: task.source.url, qualityRevision: q.revision, requirements: structuredClone(q.requirements.filter(r => r.status === 'confirmed')), baselineComplete: q.baselineComplete, cases: structuredClone(cases), feedback: structuredClone(q.feedback), links: structuredClone(q.links), results: {}, history: [] };
+  return { id: randomUUID(), kind: 'execution', designSnapshot:structuredClone(designSnapshot), revision: 0, projectId: task.projectId, versionId: task.versionId, taskId: task.id, title: task.title, version: text(input.version, '版本', 150), environment: text(input.environment, '环境', 150), build: text(input.build, '构建号', 150), owner: text(input.owner, '负责人', 100), createdAt: now(), updatedAt: now(), sourceFingerprint: task.source.fingerprint, sourceUrl: task.source.url, qualityRevision: q.revision, requirements: structuredClone(q.requirements.filter(r => r.status === 'confirmed')), baselineComplete: q.baselineComplete&&!checks?.partial, cases: structuredClone(cases), feedback: structuredClone(q.feedback), links: structuredClone(q.links), results: {}, history: [] };
 }
 export function normalizeResults(run, rows) {
   if (!Array.isArray(rows) || !rows.length || rows.length > 80) throw new AppError('每次导入需要 1–80 条执行结果。');
@@ -238,6 +249,14 @@ const decisionNames = { pending:'待审核', accepted:'已采纳', modified:'修
 export function qualityMarkdown(task) {
   if (!task.quality && !task.execution) return '';
   const q = qualityOf(task), lines = ['## 人工审核与需求追溯', '此节记录人工决定，不代表自动正确性认证。'];
+  if(task.design){
+    for(const x of task.design.questions)lines.push('- 人工澄清 '+safe(x.title)+' · '+x.status+' · '+safe(x.answer)+' · '+safe(x.actor));
+    const s=checkSuite(task);
+    if(task.kind==='cases'){
+      lines.push('测试点设计覆盖 '+designCoverage(s.metrics)+'，AI 未评 '+s.unreviewed.length+' 条');
+      for(const p of task.design.points)lines.push('- '+p.id+' · '+safe(p.title)+' · '+p.status+' → '+task.report.cases.filter(c=>task.design.links[c.id]?.includes(p.id)).map(c=>c.id).join('、'));
+    }
+  }
   for (const t of targets(task)) { const f=q.feedback[t.id]; if(f) lines.push(`- ${safe(t.id)} · ${decisionNames[f.status]} · ${safe(f.actor)}：${safe(f.note)}`); }
   if(q.requirements.length) {
     lines.push(`需求范围：${q.baselineComplete ? '人工确认完整' : '尚未确认完整，不能据此宣称需求全覆盖'}`);
@@ -247,9 +266,14 @@ export function qualityMarkdown(task) {
   if(task.execution) lines.push(executionMarkdown(task.execution, task.source?.records));
   return '\n\n' + lines.join('\n\n');
 }
+function designCoverage(metrics){
+  const m=metrics.functional;
+  return m.num+'/'+m.total+(m.partial?'（范围待核实）':'');
+}
 export function executionMarkdown(run, records) {
   const s = executionSummary(run);
   const lines = ['## 测试执行快照', `计划：${run.id}；版本：${safe(run.version)}；环境：${safe(run.environment)}；构建：${safe(run.build)}；负责人：${safe(run.owner)}`, `快照修订：${run.revision}；最后记录：${run.updatedAt}`, `计划用例：${s.planned}；通过：${s.passed}；失败：${s.failed}；阻塞：${s.blocked}；跳过：${s.skipped}；未执行：${s.not_run}`, `通过率（通过 / [通过+失败]）：${s.passRate === null ? '暂无可计算数据' : (s.passRate*100).toFixed(1)+'%'}。阻塞、跳过和未执行不计入此分母。`, `已确认需求点：${s.requirements}；有关联用例：${s.linkedRequirements}；关联用例全部通过：${s.passedRequirements}。${run.baselineComplete ? '基线范围已人工确认。' : '基线范围未确认完整，不计算需求覆盖率。'}`, '执行结果来自人工填写或导入，系统未独立运行测试；通过率不等于可上线。'];
+  if(run.designSnapshot)lines.push('测试点设计覆盖 '+designCoverage(run.designSnapshot.metrics)+'，计划未纳入 '+run.designSnapshot.excluded.length+' 条用例。');
   if (!records && run.defects?.fetchedAt) lines.push('关联缺陷同步时间 ' + run.defects.fetchedAt);
   for(const c of run.cases) { const r=run.results[c.id]; lines.push(`- ${c.id} · ${safe(c.title)} · ${r?.status || 'not_run'}；实际：${safe(r?.actual)}；证据：${safe(r?.evidence)}；执行人：${safe(r?.tester)}；缺陷：${(r?.bugIds || []).map(id => {
     const match=(records || run.defects?.records || []).find(b=>b.id===id);

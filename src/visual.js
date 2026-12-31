@@ -82,6 +82,24 @@ export async function analyzeImage(asset, prepared, nodes, config, fetchImpl) {
   return raw;
 }
 
+// Compare downloaded bytes only. Never send material to a model or update caches.
+export async function compareVisuals(source,previous,client){
+  const assets=discoverVisuals(source),old=previous.visuals||[];
+  const changed=[],unknown=[];
+  for(const [index,asset] of assets.entries()){
+    const prior=old.find(x=>x.kind===asset.kind&&x.token===asset.token);
+    if(!prior){changed.push(asset.id);continue;}
+    if(!prior.fingerprint||!asset.token||index>=VISUAL_LIMITS.assets){unknown.push(asset.id);continue;}
+    try{
+      const media=await client.visualRequest(asset);
+      if(media.rendition!==prior.rendition)unknown.push(asset.id);
+      else if(hash(media.buffer)!==prior.fingerprint)changed.push(asset.id);
+    }catch{unknown.push(asset.id);}
+  }
+  for(const item of old)if(!assets.some(a=>a.kind===item.kind&&a.token===item.token))changed.push(item.id);
+  return {changed,unknown,scanned:assets.length};
+}
+
 export async function enrichVisuals(source, { client, config, directory, taskId, enabled = true, onProgress = () => {}, analyzer = analyzeImage }) {
   const assets = discoverVisuals(source);
   const result = { ...source, blocks: [...source.blocks], visuals: assets };

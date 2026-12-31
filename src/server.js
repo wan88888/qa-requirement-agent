@@ -1,3 +1,5 @@
+import {openDesign,performStage,selectTargets,designActions,designEdit,enhanceOptions,afterEdit} from './design.js';
+import {checkSuite,gate,digest} from './case-checks.js';
 import {rememberDecision,reviseDesk,compareDocument} from './desk.js';
 import {learningView, changeLearning, importBugs, prepareLearning, combineCases, learningSettings} from './learning.js';
 import { evidenceRoute } from './evidence.js';
@@ -18,7 +20,7 @@ import { safeRequirement } from './review.js';
 import { AppError, DEMO_DOCUMENT, DIMENSIONS, demoReview, parseSource, validateReview, renderMarkdown, MAX_DOCUMENT_CHARS } from './review.js';
 import { configuration, isModelReady, publicModelConfig, MODEL_PROVIDERS, isFeishuReady, parseFeishuUrl, modelReview, FeishuClient, verifyPublished } from './integrations.js';
 import { FeishuAuth, oauthConfiguration, CALLBACK_PATH, AUTH_COOKIE } from './feishu-auth.js';
-import { enrichVisuals } from './visual.js';
+import { enrichVisuals, compareVisuals } from './visual.js';
 import { QaFeishu, parseResourceUrl, generateCases, normalizeCases, generateBugReport, normalizeBugReport, workflowMarkdown, writeCaseMindnote } from './qa-workflows.js';
 const renderTask = task => (task.kind && task.kind !== 'review' ? workflowMarkdown(task) : renderMarkdown(task)) + qualityMarkdown(task) + releaseMarkdown(task);
 
@@ -26,8 +28,13 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const ACTIVE = ['queued', 'reading', 'reviewing', 'validating', 'publishing'];
 
 function publicTask(task, full = false) {
-  if (full) return { ...task, quality: qualityOf(task), qualitySummary: qualitySummary(task), usageSummary: usageSummary(task), executionSummary: task.execution ? executionSummary(task.execution) : null };
-  const { source, report, events, execution, executions, quality, learning, generatedReport, usage, publish, ...rest } = task;
+  const checks=checkSuite(task);
+  if (full) return { ...task, ...(checks?{checks,designGate:gate(task,{publish:true})}:{}), quality: qualityOf(task), qualitySummary: qualitySummary(task), usageSummary: usageSummary(task), executionSummary: task.execution ? executionSummary(task.execution) : null };
+  const { source, report, events, execution, executions, quality, design, learning, generatedReport, usage, publish, ...rest } = task;
+  if(checks)rest.designSummary={open:checks.open,blocked:checks.blocked.length,gaps:checks.gaps.length,waiting:!!design.waiting,
+    eligible:task.kind==='cases'&&design.confirmed&&!checks.open?report.cases.filter(c=>['accepted','modified'].includes(quality.feedback[c.id]?.status)&&!checks.blocked.includes(c.id)).length:0,
+    pending:task.kind==='cases'&&!design.confirmed,missing:task.options.aiReview?checks.missing.length:0};
+  rest.hasVisuals=!!source?.visuals?.length;
   rest.sourceUrl = source?.url || task.sourceUrl || task.options?.url;
   rest.publish = { status: publish.status, url: publish.url, outOfDate: publish.outOfDate };
   rest.unclosed = report?.stats?.unclosed;
@@ -122,11 +129,15 @@ function versionTaskInput(store, body, config) {
     if (review.kind !== 'review' || review.status !== 'completed' || review.sourceType !== 'feishu' || !review.source?.url || !review.report ||
         review.projectId !== projectId || review.versionId !== versionId) throw new AppError('请选择同一项目和版本下已完成的飞书需求评审。');
     revision(qualityOf(review).revision, body.reviewRevision);
+    if(gate(review))throw new AppError(gate(review),409);
+    if(review.design&&body.designMode==='quick')throw new AppError('请保留来源评审的澄清决定，使用增强模式。');
     if (body.url && body.url !== review.source.url) throw new AppError('文档与来源评审不一致。');
     source.url = review.source.url;
     source.includeVisuals = review.source.visualCoverage?.enabled ?? false;
   }
   const input = validateInput(source, config);
+  if(input.mode==='live'&&input.kind!=='bugs')
+    Object.assign(input,enhanceOptions(body,defaults,body.reviewId&&store.get(body.reviewId)));
   if (body.reviewId) Object.assign(input, {reviewId: body.reviewId, reviewRevision: body.reviewRevision});
   if (input.kind==='bugs' && body.statsOnly===true) input.statsOnly=true;
   if(body.incremental!==undefined) {
@@ -181,7 +192,7 @@ export function createApp({ requireLogin = true, directory = resolve(process.env
 
   function advance(task,operator) {
     const q=qualitySummary(task);
-    if(!task.projectId||task.derivedFrom||task.status!=='completed'||q.pendingItems||task.kind==='bugs'||task.mode!=='live')return;
+    if(gate(task)||!task.projectId||task.derivedFrom||task.status!=='completed'||q.pendingItems||task.kind==='bugs'||task.mode!=='live')return;
     const {projectId,versionId,defaults:d,version}=projectContext(store,task);
     const base={projectId,versionId,operator,automatic:true};
     if(task.kind==='review' && d.autoCases && task.sourceType==='feishu'){
@@ -190,7 +201,8 @@ export function createApp({ requireLogin = true, directory = resolve(process.env
       assertNotAuthorizing();
       if(store.list().filter(t=>ACTIVE.includes(t.status)).length>=2)throw new AppError('有其他任务正在执行，请稍后手动生成用例。');
       const input=versionTaskInput(store,{...base,mode:'live',kind:'cases',reviewId:task.id,reviewRevision:q.revision,deferDestination:true},config);
-      const {task:next,existing}=store.create({...input,...base},'auto-cases-'+task.id);
+      Object.assign(input,base);
+      const {task:next,existing}=store.create(input,'auto-cases-'+task.id);
       if(!existing)launch(()=>run(next.id,input,config));
       return {kind:'cases',id:next.id};
     }
@@ -207,27 +219,45 @@ export function createApp({ requireLogin = true, directory = resolve(process.env
     const decision=['feedback','batch-feedback'].includes(input.action);
     const undo=decision?rememberDecision(task,input):null;
     const desk=['undo','edit-case','add-case','delete-case'].includes(input.action);
-    const updated=desk?reviseDesk(task,input,operator):mutateQuality(task,input,other);
+    if(task.design&&(task.derivedFrom||task.status!=='completed'))throw new AppError('当前快照不可编辑。',409);
+    const special=designActions.includes(input.action);
+    if(task.design&&task.kind==='cases'&&input.action!=='answer-question'&&task.design.waiting&&input.action!=='confirm-points')
+      throw new AppError('请先完成用例生成。',409);
+    const updated=special?designEdit(task,input,operator):desk?reviseDesk(task,input,operator):mutateQuality(task,input,other);
+    if(!special)afterEdit(updated,input);
+    const autoFill=input.action==='confirm-points'&&updated.options.autoGap&&updated.design.generated&&!updated.design.autoTried&&updated.report.cases.length<80&&checkSuite(updated).gaps.length;
+    if(autoFill){
+      assertNotAuthorizing();
+      if(store.list().filter(t=>ACTIVE.includes(t.status)).length>=2)throw new AppError('请等待其他任务完成后再确认范围。',429);
+    }
     if(undo&&!task.derivedFrom)updated.quality.undo=undo;
     else delete updated.quality.undo;
     for(const entry of updated.quality.audit) if(entry.beforeRevision===before.revision) entry.operator=operator;
     if(input.lesson){
-      if(!task.projectId||task.derivedFrom||input.action!=='feedback'||input.status==='pending')throw new AppError('请选择项目内有效审核意见。');
+      if(!task.projectId||task.derivedFrom||!['feedback','answer-question'].includes(input.action)||input.status==='pending')throw new AppError('请选择项目内有效审核意见。');
       store.db.exec('BEGIN IMMEDIATE');
       try{
         store.save(updated);
         const data=learningView(store,task);
-        const candidate=data.candidates.find(c=>c.source.taskId===task.id&&c.source.target===input.targetId);
+        const candidate=data.candidates.find(c=>c.source.taskId===task.id&&c.source.target===(input.action==='answer-question'?input.questionId:input.targetId));
         if(!candidate)throw new AppError('该经验已处理或没有有效依据。',409);
         const {title,content,versionId}=input.lesson;
         changeLearning(store,task,{...candidate,title,content,versionId,revision:data.revision,action:'approve'},operator);
         store.db.exec('COMMIT');
       }catch(error){store.db.exec('ROLLBACK');throw error;}
     }else store.save(updated);
+    if(autoFill){
+      launch(()=>pipeline(task.id,'case_gap',operator,null,true));
+      return publicTask(store.get(task.id),true);
+    }
     const result=publicTask(updated,true);
-    if(decision&&(before.pendingItems>0 || (task.kind==='review'&&!before.pendingItems&&!task.report.issues.length&&input.targetId==='summary'&&input.status==='accepted'))){
+    if((special||decision)&&(special||before.pendingItems>0 || (task.kind==='review'&&!before.pendingItems&&!task.report.issues.length&&input.targetId==='summary'&&input.status==='accepted'))){
       try {result.next=advance(updated,operator);}
       catch(error){result.automationError=error instanceof AppError?error.message:'自动衔接失败，请手动继续。';}
+    }
+    if(updated.design&&updated.options.autoPublish&&updated.publish.status==='idle'&&!gate(updated,{publish:true})){
+      launch(()=>publish(updated.id));
+      return {...publicTask(store.get(updated.id),true),next:result.next};
     }
     return result;
   }
@@ -241,6 +271,7 @@ export function createApp({ requireLogin = true, directory = resolve(process.env
   async function publish(id) {
     if (publishing.has(id)) throw new AppError('报告正在写入或校验，请勿重复提交。', 409);
     const task = store.get(id);
+    if(!task.publish.url&&gate(task,{publish:true}))throw new AppError(gate(task,{publish:true}),409);
     if (!task.report || task.mode !== 'live') throw new AppError('只有真实评审生成的报告可以写入飞书。', 409);
     if (!isFeishuReady(config)) throw new AppError('请先配置飞书连接。', 409);
     if (task.publish.status === 'published') return task;
@@ -296,9 +327,52 @@ export function createApp({ requireLogin = true, directory = resolve(process.env
     return store.get(id);
   }
 
+  const meter=id=>entry=>store.change(id,t=>{
+    const calls=t.usage.calls,index=calls.findIndex(c=>c.id===entry.id);
+    if(index<0)calls.push(entry);else calls[index]=entry;
+  });
+  async function pipeline(id,stage,operator,ids,automatic=false){
+    const t=store.get(id),opts=t.options;
+    const current=()=>digest([config.llm,t.projectId&&projectContext(store,t).project.revision,
+      t.projectId&&store.db.prepare('SELECT body FROM qa_entities WHERE id=?').get('memory:'+t.projectId)?.body,
+      opts.reviewId&&qualityOf(store.get(opts.reviewId)).revision]);
+    try{
+      const learning=prepareLearning(store,opts,t.source);
+      const step=(name,selection,auto=automatic)=>withMetering(meter(id),()=>performStage({
+        store,id,stage:name,operator,automatic:auto,learning,modelFetch,current,
+        config:{...config,projectMemory:learning?.memory},selection:selectTargets(store.get(id),name,selection)
+      }));
+      if(stage==='design_points'){
+        if(await step(stage)&&!store.get(id).design.waiting)stage='test_cases';
+      }
+      if(stage!=='design_points'){
+        const ok=await step(stage,ids);
+        if(ok&&stage==='test_cases'&&opts.aiReview&&checkSuite(store.get(id)).missing.length)await step('case_review');
+        const item=store.get(id);
+        if(stage==='test_cases'&&opts.autoGap&&item.design.generated&&!item.design.autoTried&&item.report.cases.length<80&&checkSuite(item).gaps.length)
+          await step('case_gap',undefined,true);
+      }
+      const item=store.get(id);
+      store.stage(id,'completed',item.design.error?'阶段未完成，可单独重试':item.design.waiting?'处理澄清后继续':'增强检查完成');
+      const saved=store.get(id);
+      if(!gate(saved)){
+        if(opts.autoPublish&&saved.publish.status==='idle'&&!gate(saved,{publish:true}))await publish(id);
+        if(stage==='case_review'||stage==='requirement_review'){
+          try{advance(saved,operator);}
+          catch(error){store.change(id,t=>{t.automationError=error instanceof AppError?error.message:'自动衔接失败，请手动继续。';});}
+        }
+      }
+    }catch(e){
+      const item=store.get(id);
+      if(item.status==='completed')return;
+      if(!item.report)throw e;
+      store.change(id,t=>{t.design.error=e instanceof AppError?e.message:'未完成，请核对配置后重试。';});
+      store.stage(id,'completed','阶段暂停');
+    }
+  }
   async function run(id, input, taskConfig) {
     store.change(id, task => { task.usage = { calls: [] }; });
-    return withMetering(entry => store.change(id, task => { const index = task.usage.calls.findIndex(c => c.id === entry.id); if (index < 0) task.usage.calls.push(entry); else task.usage.calls[index] = entry; }), async () => {
+    return withMetering(meter(id), async () => {
     try {
       // Capture both links synchronously before external I/O, including the exact confirmed revision.
       const review = input.reviewId && store.get(input.reviewId);
@@ -322,6 +396,16 @@ export function createApp({ requireLogin = true, directory = resolve(process.env
       } else source = parseSource(input.sourceType === 'sample' ? DEMO_DOCUMENT.content : input.content, input.title);
       store.change(id, task => { task.source = source; task.title = source.title; });
       store.stage(id, 'reviewing', input.kind === 'cases' ? '生成模块化测试用例' : input.kind === 'bugs' ? '计算版本统计并分析缺陷风险' : input.mode === 'demo' ? '运行本地演示规则' : '执行八个维度的 AI 评审');
+      if(input.designMode==='enhanced'){
+        if(taskConfig.llm!==config.llm)throw new AppError('读取文档期间模型配置已变化，请重新确认。',409);
+        if(review)revision(qualityOf(store.get(review.id)).revision,input.reviewRevision);
+        store.change(id,t=>{
+          t.options??=input;
+          openDesign(t,review);
+        });
+        await pipeline(id,input.kind==='cases'?'design_points':'requirement_review',input.operator);
+        return;
+      }
       const learning=prepareLearning(store,input,source);
       if(learning)taskConfig={...taskConfig,projectMemory:learning.memory};
       const raw = input.kind === 'cases' ? await caseGenerator(source, taskConfig, review && reviewContext(review)) : input.statsOnly ? {summary:'根据本次缺陷快照计算，未调用 AI。',risks:[],limitations:[]} : input.kind === 'bugs' ? await bugGenerator(source, taskConfig, input.closedStatuses) : input.mode === 'demo' ? demoReview(source) : await reviewer(source, taskConfig);
@@ -421,7 +505,7 @@ export function createApp({ requireLogin = true, directory = resolve(process.env
         }
         return await projectRoutes({ store, path, includeVersions: url.searchParams.get('versions') === '1', method: req.method, body: () => req.method==='PATCH' ? patch : readJson(req), json, allowedHosts: config.feishu.allowedHosts });
       }
-      if (path === '/api/config' && req.method === 'GET') return json(200, { version: '1.5.0', features: {defects:true,release:true}, model: publicModelConfig(config), providers: MODEL_PROVIDERS, feishu: { configured: isFeishuReady(config), mode: auth.enabled() ? 'oauth' : manual ? 'manual' : 'none', oauth: auth.status() }, dimensions: DIMENSIONS, maxDocumentChars: MAX_DOCUMENT_CHARS });
+      if (path === '/api/config' && req.method === 'GET') return json(200, { version: '1.6.0', features: {defects:true,release:true}, model: publicModelConfig(config), providers: MODEL_PROVIDERS, feishu: { configured: isFeishuReady(config), mode: auth.enabled() ? 'oauth' : manual ? 'manual' : 'none', oauth: auth.status() }, dimensions: DIMENSIONS, maxDocumentChars: MAX_DOCUMENT_CHARS });
       if (path === '/api/sample' && req.method === 'GET') return json(200, DEMO_DOCUMENT);
       const imageMatch = path.match(/^\/api\/tasks\/([a-f0-9-]{36})\/visuals\/(V\d{3,})\.png$/);
       if (imageMatch && req.method === 'GET') {
@@ -453,6 +537,37 @@ export function createApp({ requireLogin = true, directory = resolve(process.env
         if (!existing) launch(() => run(task.id, input, config));
         return json(existing ? 200 : 202, publicTask(store.get(task.id), true));
       }
+      const designPath=path.match(/^\/api\/tasks\/([a-f0-9-]{36})\/design(?:\/(run|resume))?$/);
+      if(designPath){
+        const [,id,action]=designPath;
+        const body=req.method==='POST'?await readJson(req):null;
+        const task=store.get(id),d=task.design;
+        if(!d)throw new AppError('该任务未启用增强检查。',404);
+        if(!action&&req.method==='GET')return json(200,{...d,checks:checkSuite(task),revision:task.quality.revision});
+        if(!action||task.kind!=='cases'||!body||req.method!=='POST'||task.derivedFrom)throw new AppError('无效的增强操作。');
+        const key=req.headers['idempotency-key'];
+        if(typeof key!=='string'||!/^[A-Za-z0-9_-]{8,128}$/.test(key))throw new AppError('缺少有效的请求标识。');
+        const hash=digest([action,body]),prior=d.requests.find(r=>r.key===key);
+        if(prior){
+          if(prior.hash!==hash)throw new AppError('相同请求标识不能用于不同内容。',409);
+          return json(200,publicTask(task,true));
+        }
+        revision(task.quality.revision,body.revision);
+        assertNotAuthorizing();
+        if(task.status!=='completed'||!['idle','published','failed'].includes(task.publish.status))throw new AppError('当前任务不可修改。',409);
+        if(store.list().filter(t=>ACTIVE.includes(t.status)).length>=2)throw new AppError('请等待其他任务完成。',429);
+        const resume=action==='resume';
+        if(resume?(!d.waiting||d.generated||d.questions.some(q=>q.blocking&&['pending','deferred'].includes(q.status))):
+          (!d.generated||!['case_gap','case_review'].includes(body.stage)))throw new AppError('阶段已完成或有未处理的阻塞问题。',409);
+        const stage=resume?(d.points.length?'test_cases':'design_points'):body.stage;
+        if(!resume&&!Array.isArray(stage==='case_gap'?body.pointIds:body.caseIds))throw new AppError('请明确选择本轮复核或补缺目标。');
+        const ids=selectTargets(task,stage,stage==='case_gap'?body.pointIds:body.caseIds);
+        d.requests.push({key,hash,stage,revision:body.revision});
+        store.save(task);
+        launch(()=>pipeline(id,stage,operator,ids));
+        const result=store.get(id);
+        return json(202,{...publicTask(result,true),stageId:result.design.stages.at(-1)?.id});
+      }
       const match = path.match(/^\/api\/tasks\/([a-f0-9-]{36})(?:\/(export|publish|issues|quality|execution|republish|compare))?$/);
       if (match) {
         const [, id, action] = match;
@@ -462,25 +577,27 @@ export function createApp({ requireLogin = true, directory = resolve(process.env
           assertNotAuthorizing();
           const input = await readJson(req), current = store.get(id);
           revision(qualityOf(current).revision, input.revision);
+          if(gate(current,{publish:true}))throw new AppError(gate(current,{publish:true}),409);
           if (current.status !== 'completed' || current.mode !== 'live' || current.publish.status !== 'published' || !current.publish.outOfDate || !isFeishuReady(config)) throw new AppError('只有已发布且本地已修订的真实报告可创建独立修订版。', 409);
           if (current.revisionCopy?.revision === qualityOf(current).revision) return json(200, publicTask(store.get(current.revisionCopy.id), true));
           if (stale(current) && input.allowStale !== true) throw new AppError('报告快照已过期，请重新汇总或确认发布历史快照。',409);
           const { task: copy } = store.create({ mode: current.mode, sourceType: current.sourceType, title: current.title, kind: current.kind, projectId: current.projectId, versionId: current.versionId, reportFolderToken: current.reportFolderToken }, `revision-${id}-${qualityOf(current).revision}`);
-          Object.assign(copy, { options: current.options, source: current.source, report: current.report, generatedReport: current.generatedReport, quality: current.quality, execution: current.execution, executions:current.executions,release:current.release, learning:current.learning, usage: { calls: [] }, derivedFrom: id, visualOriginId: current.visualOriginId || id, status: 'completed', stage: '修订快照已创建，准备发布' });
+          Object.assign(copy, { options: current.options, source: current.source, report: current.report, generatedReport: current.generatedReport, quality: current.quality, design:current.design, execution: current.execution, executions:current.executions,release:current.release, learning:current.learning, usage: { calls: [] }, derivedFrom: id, visualOriginId: current.visualOriginId || id, status: 'completed', stage: '修订快照已创建，准备发布' });
           store.save(copy); store.change(id, t => { t.revisionCopy = { id: copy.id, revision: qualityOf(current).revision }; });
           launch(async () => { try { await publish(copy.id); } catch { /* publish persists errors */ } });
           return json(202, publicTask(store.get(copy.id), true));
         }
         if (action==='compare'&&req.method==='POST'){
           assertNotAuthorizing();
-          await readJson(req);
+          const request=await readJson(req);
           if(!['review','cases'].includes(task.kind)||task.sourceType!=='feishu'||task.status!=='completed'||!task.source?.url)throw new AppError('请选择已完成的飞书需求或用例。');
           const key='compare:'+id;
           if(imports.has(key))throw new AppError('正在对比此文档。',409);
           const client=clientFactory();imports.add(key);
           try{
             const fresh=safeRequirement(await client.fetchDocument(task.source.url));
-            return json(200,compareDocument(task,fresh,store.list()));
+            const visual=request?.includeVisuals===true?await compareVisuals(fresh,task.source,client):null;
+            return json(200,compareDocument(task,fresh,store.list(),visual));
           }finally{imports.delete(key);await client.close();}
         }
         if (action === 'quality' && req.method === 'PATCH') {
@@ -509,6 +626,7 @@ export function createApp({ requireLogin = true, directory = resolve(process.env
           const publishInput = await readJson(req), task = store.get(id);
           if (!publishInput || typeof publishInput !== 'object' || Array.isArray(publishInput)) throw new AppError('发布请求格式错误。');
           if (!task.report || task.mode !== 'live' || !isFeishuReady(config)) throw new AppError('飞书发布需要已完成的真实评审和已配置的飞书连接。', 409);
+          if(task.status!=='completed'||(!task.publish.url&&gate(task,{publish:true})))throw new AppError(gate(task,{publish:true})||'请等待任务完成。',409);
           if(stale(task)&&!task.publish.url&&publishInput.allowStale!==true)throw new AppError('报告快照已过期，请重新汇总或确认发布历史快照。',409);
           if (publishing.has(id) || ['uncertain', 'creating'].includes(task.publish.status)) throw new AppError('报告创建进行中或上次结果未知，请先到飞书核实。', 409);
           if (task.kind === 'cases' && ('parentUrl' in publishInput || 'targetMindnoteUrl' in publishInput)) {
@@ -615,7 +733,7 @@ export function createApp({ requireLogin = true, directory = resolve(process.env
         finally { await client.close(); }
       }
       if (req.method === 'GET') {
-        const assets = { '/center.js':['center.js','text/javascript'], '/desk.js':['desk.js','text/javascript'], '/wizard.js':['wizard.js','text/javascript'], '/desk.css':['desk.css','text/css'], '/learning.js':['learning.js','text/javascript'], '/execution.js':['execution.js','text/javascript'], '/flow.js':['flow.js','text/javascript'], '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/workspace.js': ['workspace.js', 'text/javascript'], '/overview.js': ['overview.js','text/javascript'], '/projects.js': ['projects.js', 'text/javascript'], '/styles.css': ['styles.css', 'text/css'], '/favicon.svg': ['favicon.svg', 'image/svg+xml'] };
+        const assets = { '/design.js':['design.js','text/javascript'], '/center.js':['center.js','text/javascript'], '/desk.js':['desk.js','text/javascript'], '/wizard.js':['wizard.js','text/javascript'], '/desk.css':['desk.css','text/css'], '/learning.js':['learning.js','text/javascript'], '/execution.js':['execution.js','text/javascript'], '/flow.js':['flow.js','text/javascript'], '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/workspace.js': ['workspace.js', 'text/javascript'], '/overview.js': ['overview.js','text/javascript'], '/projects.js': ['projects.js', 'text/javascript'], '/styles.css': ['styles.css', 'text/css'], '/favicon.svg': ['favicon.svg', 'image/svg+xml'] };
         if (assets[path]) { const [file, type] = assets[path]; res.setHeader('Content-Type', `${type}; charset=utf-8`); return res.end(await readFile(join(root, 'public', file))); }
       }
       throw new AppError('页面或接口不存在。', 404, 'NOT_FOUND');

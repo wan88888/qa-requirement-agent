@@ -39,7 +39,7 @@ export class Store {
       return { task: JSON.parse(old.body), existing: true };
     }
     const now = new Date().toISOString();
-    const task = { id: randomUUID(), kind: input.kind || 'review', options: input.kind || input.sourceType === 'feishu' ? input : undefined, mode: input.mode, title: input.title || '新的需求评审', sourceType: input.sourceType, status: 'queued', stage: '等待处理', createdAt: now, updatedAt: now, events: [{ time: now, text: '任务已创建' }], source: null, report: null, publish: { status: 'idle', url: null }, error: null };
+    const task = { id: randomUUID(), kind: input.kind || 'review', options: input.designMode==='enhanced' || input.kind || input.sourceType === 'feishu' ? input : undefined, mode: input.mode, title: input.title || '新的需求评审', sourceType: input.sourceType, status: 'queued', stage: '等待处理', createdAt: now, updatedAt: now, events: [{ time: now, text: '任务已创建' }], source: null, report: null, publish: { status: 'idle', url: null }, error: null };
     if (input.projectId && input.versionId) {
       task.projectId = input.projectId;
       task.versionId = input.versionId;
@@ -58,6 +58,11 @@ export class Store {
       if (['completed','failed'].includes(task.status) &&
           !['creating','verifying'].includes(task.publish.status) &&
           !task.usage?.calls?.some(call => call.status === 'started')) continue;
+      const stage=task.design?.stages.at(-1);
+      if(stage?.state==='running'){
+        stage.state='interrupted';stage.finishedAt=new Date().toISOString();
+        task.design.failed=stage.name;task.design.error='服务中断，费用可能未知，请核对后手动续跑。';
+      }
       for (const call of task.usage?.calls || []) if (call.status === 'started') { call.status = 'interrupted'; call.errorCode = 'SERVICE_RESTARTED'; }
       if (task.publish.status === 'creating') { task.publish.status = 'uncertain'; task.publish.error = '创建期间服务中断，结果未知。请先到飞书核实，系统不会自动重复创建。'; }
       if (task.publish.status === 'verifying') { task.publish.status = 'verify_failed'; task.publish.error = '回读期间服务中断，可重新校验已有报告。'; }

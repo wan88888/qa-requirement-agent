@@ -7,7 +7,7 @@ const text = { type: 'string', maxLength: 2400 };
 const label = { type: 'string', minLength: 1, maxLength: 180 };
 const strings = { type: 'array', maxItems: 30, items: text };
 const object = properties => ({ type: 'object', additionalProperties: false, required: Object.keys(properties), properties });
-export const CASE_SCHEMA = object({ summary: text, limitations: strings, cases: { type: 'array', minItems: 1, maxItems: 80, items: object({ module: label, title: label, priority: { type: 'string', enum: ['P0', 'P1', 'P2'] }, category: label, preconditions: text, steps: { type: 'array', minItems: 1, maxItems: 15, items: object({ action: text, expected: text }) }, quote: text, assumptions: strings }) } });
+export const CASE_SCHEMA = object({ summary: text, limitations: strings, cases: { type: 'array', minItems: 1, maxItems: 80, items: object({ module: label, title: label, priority: { type: 'string', enum: ['P0', 'P1', 'P2'] }, category: label, preconditions: text, steps: { type: 'array', minItems: 1, maxItems: 15, items: object({ action: {...text,minLength:1}, expected: {...text,minLength:1} }) }, quote: text, assumptions: strings }) } });
 export const BUG_SCHEMA = object({ summary: text, risks: { type: 'array', maxItems: 20, items: object({ title: text, analysis: text, recordIds: { type: 'array', minItems: 1, maxItems: 20, items: text }, recommendation: text }) }, limitations: strings });
 function incrementalSchema(count) {
   const schema=structuredClone(CASE_SCHEMA);
@@ -37,6 +37,7 @@ export function caseEvidence(quote, source) {
 export function normalizeCases(raw, source, allowEmpty=false) {
   if (!(allowEmpty?validateIncrement:validateCases)(raw)) throw new AppError('模型用例结构不符合约定，未发布。', 502);
   const cases = raw.cases.map((c, i) => {
+    if(c.steps.some(s=>!s.action.trim()||!s.expected.trim()))throw new AppError('操作与预期不能为空。',502);
     const block = caseEvidence(c.quote, source);
     const evidence = block ? block.kind === 'visual' ? 'visual' : 'text' : 'unverified';
     return { ...c, id: `TC${String(i + 1).padStart(3, '0')}`, evidence, location: block ? `${block.section || '正文'} · 第 ${block.line} 行` : '引用未定位', needsConfirmation: evidence !== 'text' || c.assumptions.length > 0, assumptions: [...c.assumptions, ...(evidence === 'unverified' ? ['来源引用未定位，请确认本用例的需求依据。'] : evidence === 'visual' ? ['图像识别结果需人工复核。'] : [])] };
@@ -192,6 +193,7 @@ const rich = content => [{ element_type: 'text', text: { content } }];
 export const nodeText = node => (node.texts || []).map(t => t.text?.content || '').join('');
 const nodeNotes = node => (node.notes || []).map(t => t.text?.content || '').join('');
 export async function writeCaseMindnote(api, task, checkpoint) {
+  if(task.design)task={...task,report:{...task.report,cases:task.report.cases.filter(c=>['accepted','modified'].includes(task.quality.feedback[c.id]?.status))}};
   const token = task.publish.token;
   let nodes = await api.nodes(token);
   const rootNodes = () => nodes.filter(n => !n.parent_id || !nodes.some(p => p.node_id === n.parent_id));
@@ -221,7 +223,7 @@ export async function writeCaseMindnote(api, task, checkpoint) {
   const groups = await ensure(run.node_id, modules.map(title => ({ title })), 'modules');
   for (let i = 0; i < groups.length; i++) {
     const cases = task.report.cases.filter(c => c.module === modules[i]);
-    await ensure(groups[i].node_id, cases.map(c => ({ title: `${c.id} · ${c.priority} · ${c.title}${c.needsConfirmation ? '（待确认）' : ''}`, notes: caseNotes(c) + (task.quality ? `\n人工审核：${task.quality.feedback[c.id]?.status || 'pending'}；${task.quality.feedback[c.id]?.actor || ''}；${task.quality.feedback[c.id]?.note || ''}\n关联需求：${(task.quality.links[c.id] || []).join('、') || '未关联'}` : '') })), `cases-${i}`);
+    await ensure(groups[i].node_id, cases.map(c => ({ title: `${c.id} · ${c.priority} · ${c.title}${c.needsConfirmation ? '（待确认）' : ''}`, notes: caseNotes(c) + (task.design?"\n测试点 "+task.design.links[c.id].join("、"):"") + (task.quality ? `\n人工审核：${task.quality.feedback[c.id]?.status || 'pending'}；${task.quality.feedback[c.id]?.actor || ''}；${task.quality.feedback[c.id]?.note || ''}\n关联需求：${(task.quality.links[c.id] || []).join('、') || '未关联'}` : '') })), `cases-${i}`);
   }
   return true;
 }

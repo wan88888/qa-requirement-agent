@@ -5,7 +5,7 @@ import { parseResourceUrl } from './qa-workflows.js';
 import { executionSummary, revision } from './quality.js';
 
 const emptyDefaults = {
-  autoCases:false, autoPlan:false, autoSync:false, syncMinutes:5,
+  enhanced:false, aiReview:false, autoGap:false, autoCases:false, autoPlan:false, autoSync:false, syncMinutes:5,
   environment:'', build:'', owner:'', initialStatus:'', reopenStatus:'', closeStatus:'',
   minPassRate:100, maxOpen:0,
   bugUrl: '', fields: {}, versionField: '', closedStatuses: [], retestStatuses: ['已修复','待验证','待验收','待复测'], parentUrl: '', targetMindnoteUrl: '', reportFolderToken: '',
@@ -31,7 +31,7 @@ function defaultsOf(input, previous, allowedHosts) {
   const result = { ...previous };
   for (const [key, value] of Object.entries(input)) {
     if (!Object.hasOwn(emptyDefaults, key)) throw new AppError('不支持的项目默认项。');
-    if (['autoCases','autoPlan','autoSync'].includes(key)) {
+    if (['enhanced','aiReview','autoGap','autoCases','autoPlan','autoSync'].includes(key)) {
       if(typeof value!=='boolean') throw new AppError('自动化开关无效。');
       result[key]=value;
     } else if(['syncMinutes','minPassRate','maxOpen'].includes(key)) {

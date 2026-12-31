@@ -49,8 +49,9 @@ export function createLearning({state,api,escape:e,toast,render,date,link}) {
   }
   function metrics() {
     const rows=data().metrics, v=rows.find(r=>r.id===state.scope.version.id);
-    const cards=[['采纳率',fmt(v.acceptance),`${v.accepted+v.modified} / ${v.reviewed} 已审`],['修改率',fmt(v.editRate),v.modified+' 条修改后采纳'],['误报率',fmt(v.falsePositiveRate),`${v.errors} / ${v.issues} 已审意见`],['需求覆盖率',fmt(v.coverage),`${v.covered} / ${v.coverageBase} 已确认需求`]];
-    return `<div class="learn-metrics">${cards.map(([label,n,sub])=>`<div><small>${label}</small><strong>${n}</strong><small>${sub}</small></div>`).join('')}</div>
+    const cards=[['采纳率',fmt(v.acceptance),`${v.accepted+v.modified} / ${v.reviewed} 已审`],['修改率',fmt(v.editRate),v.modified+' 条修改后采纳'],['误报率',fmt(v.falsePositiveRate),`${v.errors} / ${v.issues} 已审意见`],['已确认需求关联覆盖',fmt(v.coverage),`${v.covered} / ${v.coverageBase} 已确认需求`]];
+    const designs=rows.flatMap(r=>(r.designs||[]).map(d=>`<p><a class="text-button" href="#review/${d.taskId}">${e(r.name)} · ${e(d.model||'未完成')}</a> · 设计覆盖 ${fmt(d.metrics.functional.ratio)}（${d.metrics.functional.num}/${d.metrics.functional.total}） · 预期一致 ${d.metrics.consistent.num}/${d.metrics.consistent.total} · AI 未复评 ${d.missing} · 冲突 ${d.conflicts} · 补缺 ${d.added} · ${d.calls} 次 · ${d.cost==null?'费用未知':'USD '+d.cost.toFixed(4)+(d.accepted?' · 每条采纳 USD '+(d.cost/d.accepted).toFixed(5):'')}</p>`));
+    return `${designs.length?'<details class="qa-summary"><summary>增强检查 · 按模型与版本对照</summary>'+designs.join('')+'</details>':''}<div class="learn-metrics">${cards.map(([label,n,sub])=>`<div><small>${label}</small><strong>${n}</strong><small>${sub}</small></div>`).join('')}</div>
       <div class="desk-bar"><h2>版本趋势</h2><a href="#costs" class="text-button">成本台账 →</a></div>
       <div class="table-scroll"><table><thead><tr>${['版本','采纳率','修改率','误报率','覆盖率','去重 / 生成','复用','知识引用','调用','估算费用'].map(t=>`<th>${t}</th>`).join('')}</tr></thead>
       <tbody>${rows.map(r=>`<tr class="${r.id===v.id?'learn-current':''}"><td><a href="#learning/${state.scope.project.id}/${r.id}">${e(r.name)}</a></td>

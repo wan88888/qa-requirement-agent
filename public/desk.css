@@ -89,3 +89,20 @@ body:has(.v-full){overflow:hidden}
   .v-filters select{max-width:45%}
 }
 .v-resume progress{display:block;width:min(290px,42vw);height:6px;accent-color:var(--teal);margin-top:10px}.v-actions .checkbox-label{margin:0;font-size:12px}
+
+.design-options{display:grid;gap:8px;min-width:0}
+.design-options>div{padding:5px 14px;border-left:2px solid #97cbbd;display:grid;gap:10px}
+.design-options:not(:has(input[name=enhanced]:checked))>div{display:none}
+.design fieldset{border:0;min-width:0;padding:0;margin:0}
+.design details,.design-row,.findings details{border-top:1px solid #e4eeeb;padding:12px 0 4px;margin-top:10px}
+.design-row,.findings,.design{font-size:14px;line-height:1.6;overflow-wrap:anywhere}
+.design-row .v-actions{gap:10px;margin:6px 0}
+.design small,.design-options small,.findings small{display:block;color:#546f69;font-size:12px;line-height:1.65;margin:5px 0}
+.design label,.findings label{margin:8px 0}
+.design [data-note],.findings [data-note]{margin:9px 0;min-width:0;width:100%;font-size:14px}
+.design-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(94px,1fr));gap:8px;margin:14px 0}
+.design-metrics button.text-button{display:block;padding:8px 13px;border-radius:10px;background:#f1f7f5;text-align:left;font-size:16px;font-variant-numeric:tabular-nums}
+.design-metrics button.text-button:hover{background:#dcefe9;text-decoration:none}
+.design [hidden]{display:none}
+.design .button,.findings .button{font-size:13px;padding:7px 13px;min-height:34px}
+.design [data-block],.design [data-title],.design [data-expected],.design [data-quote]{display:block;width:100%;max-width:100%;margin:8px 0}

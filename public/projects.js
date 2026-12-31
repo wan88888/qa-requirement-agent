@@ -58,6 +58,9 @@ export function createProjects({ state,api, escape: e, navigate, render, toast, 
       </section>
       <section data-stage="2" hidden>
         <div class="automation">
+          <div class="design-options">${toggle('enhanced','增强检查')}
+          <div>${toggle('aiReview','AI 复核首批 20 条')}${toggle('autoGap','自动补缺一轮，最多 10 条')}
+          <small>用例生成含测试点提取，最多 2–4 次文本请求</small></div></div>
           ${toggle('autoCases','评审意见全部处理后生成用例（会调用模型）')}
           ${toggle('autoPlan','用例审核完毕后，自动为已采纳项建计划')}
           <div class="qa-field-grid">
@@ -189,7 +192,7 @@ export function createProjects({ state,api, escape: e, navigate, render, toast, 
           parentUrl: mode === 'wiki' ? d.parentUrl.trim() : '',
           targetMindnoteUrl: mode === 'existing' ? d.targetMindnoteUrl.trim() : '',
         };
-        for(const k of ['autoCases','autoPlan','autoSync']) body.defaults[k]=d[k]==='on';
+        for(const k of ['enhanced','aiReview','autoGap','autoCases','autoPlan','autoSync']) body.defaults[k]=d[k]==='on';
         for(const k of ['environment','build','owner','initialStatus','closeStatus','reopenStatus']) body.defaults[k]=d[k].trim();
         for(const k of ['minPassRate','maxOpen','syncMinutes']) body.defaults[k]=d[k]===''?null:Number(d[k]);
         if(form.schema){
