@@ -21,9 +21,9 @@ function output(name,input){
   if(name==='requirement_review')return {rules,questions:[question,question],issues:[],summary:'模拟评审'};
   if(name==='design_points')return {points:rules.map((r,i)=>({...r,kind:i?'exception':'boundary',expected:i?'手动重试':'范围内可保存'})),questions:input.answers.length?[]:[question]};
   if(name==='case_review')return {results:input.cases.map(c=>({caseId:c.id,verdict:'match',quote:c.quote,stepIndex:0,suggestion:'',reason:'模拟模型误判'}))};
-  return {summary:'模拟用例',limitations:[],cases:name==='case_gap'?input.points.map(p=>draft(p)):[draft(input.points[3],true)]};
+  return {summary:'模拟用例',limitations:[],cases:name==='case_gap'?input.points.map(p=>draft(p)):[draft(input.points[3]||input.points[0],true)]};
 }
-export async function fixture({override,fetchImpl,bugUrl='https://sandbox.feishu.cn/base/sim?table=tblSim',defaults={},qaFactory}={}){
+export async function fixture({env={},versionName='SIM-1.6',document,override,fetchImpl,bugUrl='https://sandbox.feishu.cn/base/sim?table=tblSim',defaults={},qaFactory}={}){
   const directory=mkdtempSync(join(tmpdir(),'qa16-sim-'));
   const calls=[];
   const modelFetch=async(_,opts)=>{
@@ -34,8 +34,8 @@ export async function fixture({override,fetchImpl,bugUrl='https://sandbox.feishu
     return Response.json({choices:[{finish_reason:'stop',message:{content:JSON.stringify(result)}}],usage:{prompt_tokens:100,completion_tokens:50}});
   };
   const config=configuration({LLM_PROVIDER:'custom',LLM_API_MODE:'chat',LLM_OUTPUT_FORMAT:'json_schema',LLM_BASE_URL:'http://127.0.0.1:1/v1',LLM_MODEL:'mock',LLM_API_KEY:'mock',FEISHU_USER_ACCESS_TOKEN:'sim'});
-  const app=createApp({directory,requireLogin:false,config,modelFetch,qaFactory,
-    clientFactory:()=>({fetchDocument:async u=>parseSource(rule+'\n'+other,'【模拟】个人设置',u),config:{token:'sim',fetchImpl:fetchImpl||(()=>{throw Error('禁止访问飞书');})},close:async()=>{}})});
+  const app=createApp({env,directory,requireLogin:false,config,modelFetch,qaFactory,
+    clientFactory:()=>({fetchDocument:document|| (async u=>parseSource(rule+'\n'+other,'【模拟】个人设置',u)),config:{token:'sim',fetchImpl:fetchImpl||(()=>{throw Error('禁止访问飞书');})},close:async()=>{}})});
   app.server.listen(0,'127.0.0.1');await once(app.server,'listening');
   const host='http://127.0.0.1:'+app.server.address().port;
   async function api(path,body,status=200,method=body?'POST':'GET',key){
@@ -45,7 +45,7 @@ export async function fixture({override,fetchImpl,bugUrl='https://sandbox.feishu
     return data;
   }
   const project=await api('/projects',{name:'模拟增强验收',defaults:{enhanced:true,aiReview:true,autoGap:true,autoCases:true,autoPlan:true,environment:'模拟',build:'SIM',bugUrl,fields:{title:'标题',status:'状态',severity:'等级',module:'模块',description:'备注'},versionField:'版本号',closedStatuses:['验收通过'],closeStatus:'验收通过',retestStatuses:['待复测'],...defaults}},201);
-  const version=await api('/projects/'+project.id+'/versions',{name:'SIM-1.6'},201);
+  const version=await api('/projects/'+project.id+'/versions',{name:versionName},201);
   const scope={projectId:project.id,versionId:version.id};
   const load=async id=>{await app.idle();const t=await api('/tasks/'+id);assert.equal(t.status,'completed',t.error);return t;};
   const create=async (input={})=>load((await api('/tasks',{...scope,mode:'live',sourceType:'feishu',includeVisuals:false,url,deferDestination:true,...input},202)).id);

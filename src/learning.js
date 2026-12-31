@@ -97,7 +97,7 @@ function defectInsights({tasks,runs},book) {
     const title=clean(b.title).slice(0,180);
     const same=g.titles.get(norm(title))||{title,n:0};
     same.n++;g.titles.set(norm(title),same);
-    if(g.examples.length<6)g.examples.push({id:b.id,title,severity:b.severity,versionId:b.versionId,taskId:b.taskId,runId:b.runId});
+    if(g.examples.length<6)g.examples.push({id:b.id,title,linked:links.has(key),severity:b.severity,versionId:b.versionId,taskId:b.taskId,runId:b.runId});
     groups.set(module,g);
   }
   const risks=[...groups.values()].map(({versions,titles,...g})=>({...g,versions:[...versions],
@@ -161,7 +161,7 @@ function measurements({all,versions}) {
       const q=qualityOf(t);
       for(const item of t.report.issues||t.report.cases||[]) {
         const f=q.feedback[item.id];
-        if(!f||f.status==='pending'||item.reusedFrom||item.manual)continue;
+        if(!f||f.status==='pending'||item.reusedFrom||item.manual||item.retained)continue;
         row.reviewed++; row[f.status]++;
         if(t.kind==='review'){row.issues++;if(f.falsePositive&&f.status==='dismissed')row.errors++;}
       }
@@ -169,7 +169,7 @@ function measurements({all,versions}) {
         if(t.design){
           const checks=checkSuite(t);
           row.designs.push({taskId:t.id,model:t.design.stages.find(x=>x.name==='test_cases'&&x.state==='completed')?.model,
-            accepted:t.report.cases.filter(c=>accepted(q.feedback[c.id])&&!c.manual&&!c.reusedFrom).length,
+            accepted:t.report.cases.filter(c=>accepted(q.feedback[c.id])&&!c.manual&&!c.reusedFrom&&!c.retained).length,
             metrics:checks.metrics,missing:checks.unreviewed.length,gaps:checks.gaps.length,conflicts:checks.conflicts.length,
             added:t.report.cases.filter(c=>c.gap).length,calls:u.calls,cost:u.unknown?null:u.estimatedUsd});
         }
@@ -192,6 +192,10 @@ function projectData(store,projectId) {
   const current=new Set(proposals.map(c=>c.key));
   const entries=book.entries.map(e=>({...e,obsolete:!!e.source?.taskId&&!current.has(e.key)}));
   return {book,h,risks,entries,candidates:proposals.filter(c=>!decided.has(c.key))};
+}
+
+export function regressionRisks(store,scope){
+  return defectInsights(history(store,scope.projectId),readBook(store,scope.projectId)).risks;
 }
 
 export function learningView(store,scope) {

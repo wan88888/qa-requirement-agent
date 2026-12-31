@@ -78,6 +78,10 @@ export function designPanel(t,e){
     (d.generated?'<div class="v-head"><strong>测试点设计覆盖</strong><div class="v-actions">'+
       (s.blocked.length?button(s.blocked.length+' 条待解决 · '+s.blocked[0],'blocked',s.blocked[0]):'无阻塞冲突')+
       '　'+s.gaps.length+' 个缺口 · 一致性未评 '+(active-s.metrics.consistent.total)+' 条</div></div><div class="design-metrics">'+metrics+'</div>':'')+
+    (d.generated?'<div class="v-actions">'+['冲突','需核实','未评估','依据充分'].map(k=>{
+      const rows=s.queue.filter(x=>x.level===k);
+      return rows.length?button(k+' '+rows.length,'queue',k):'';
+    }).join('')+'</div>':'')+
     questions(t,e)+scope(t,e)+(d.generated?batches(t,e):'')+
     (d.waiting&&!d.questions.some(q=>q.blocking&&['pending','deferred'].includes(q.status))?
       button('继续生成 · 最多 '+((d.points.length?1:2)+Number(t.options.aiReview)+Number(t.options.autoGap))+' 次请求','resume','',true):'')+
@@ -92,10 +96,10 @@ export function findings(t,c,e){
   const d=t.design,rows=t.checks.findings.filter(f=>f.caseId===c.id);
   const links=d.points.filter(p=>p.quote===c.quote&&p.status!=='excluded');
   const h=d.judgements[c.id];
-  return '<div class="findings">'+rows.map(f=>'<div class="design-row" data-box><strong class="'+(f.block&&!f.decision?'risk-note':'')+'">'+(f.origin==='ai'?'AI 复核':'本地检查')+' · '+e(f.reason)+'</strong>'+
+  return '<div class="findings">'+rows.map(f=>'<div class="design-row" data-box><strong class="'+(f.block&&!f.decision?'risk-note':'')+'">'+(({ai:'AI 复核',second:'独立复核',memory:'项目经验'})[f.origin]||'本地检查')+' · '+e(f.reason)+'</strong>'+
     '<small>'+e(f.evidence)+'</small>'+(f.decision?'<small>已核实 · '+e(f.decision.note)+'</small>':t.derivedFrom?'':(
       (f.patch?'<p>'+e(c.steps[f.patch.stepIndex].expected)+' → <b>'+e(f.patch.expected)+'</b></p>'+button('应用建议，保留待审','patch',f.id,true):'')+
-      (!['EMPTY','WRONG_POINT','RANGE_OUTCOME_CONFLICT','UNLINKED'].includes(f.code)?memo('核实说明')+button('已核实并忽略','dismiss',f.id):'')))+'</div>').join('')+
+      (!['EMPTY','WRONG_POINT','RANGE_OUTCOME_CONFLICT','EXPLICIT_CONFLICT','UNLINKED'].includes(f.code)?memo('核实说明')+button('已核实并忽略','dismiss',f.id):'')))+'</div>').join('')+
     (h&&!t.checks.unknown.includes(c.id)&&h.verdict==='match'&&!t.checks.conflicts.includes(c.id)?'<small>AI 复核 · '+e(h.reason)+'</small>':'')+
     (links.length?'<details data-box><summary>关联测试点 · '+(d.links[c.id]||[]).join('、')+'</summary>'+
       links.map(p=>checkbox(e(p.title),'point',p.id,d.links[c.id]?.includes(p.id))).join('')+(t.derivedFrom?'':button('更新关联','map',c.id))+'</details>':'')+'</div>';
@@ -114,6 +118,10 @@ export function bindDesign({state,api,desk,workspace,schedulePoll,toast}){
     const checked=name=>[...box.querySelectorAll('input[name="'+name+'"]:checked')].map(i=>i.value);
     if(op==='choice'){box.querySelector('[data-note]').value=el.textContent;return;}
     if(op==='jump')return desk.pick(id);
+    if(op==='queue'){
+      const items=t.checks.queue.filter(x=>x.level===id).map(x=>x.id);
+      return desk.pick(items[0],items);
+    }
     if(op==='blocked')return desk.pick(id,t.checks.blocked);
     if(op==='metric'){
       if(['consistent','complete'].includes(id)){

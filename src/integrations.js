@@ -97,7 +97,7 @@ export async function requestModel({ system, input, schema, name, images = [], m
     ? { model: config.llm.model, store: false, instructions: system, input: multimodal, text: { format: outputFormat === 'json_schema' ? format : { type: outputFormat } }, max_output_tokens: maxTokens??14000 }
     : { model: config.llm.model, ...(maxTokens&&['gemini','deepseek'].includes(config.llm.provider)?{max_tokens:config.llm.provider==='deepseek'?Math.min(8000,maxTokens):maxTokens}:{}), messages: [{ role: 'system', content: system }, { role: 'user', content: multimodal }], ...(outputFormat === 'text' ? {} : { response_format: outputFormat === 'json_schema' ? { type: 'json_schema', json_schema: { name: format.name, strict: true, schema: format.schema } } : { type: 'json_object' } }) };
   const endpoint = serviceUrl(`${config.llm.baseUrl.replace(/\/+$/, '')}/${isResponses ? 'responses' : 'chat/completions'}`);
-  const finishCall = startCall(config, name, images);
+  const finishCall = startCall(config, name, images, body, maxTokens);
   let response, data, callError;
   try {
   try { response = await fetchImpl(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.llm.key}` }, body: JSON.stringify(body), redirect: 'error', signal: AbortSignal.timeout(config.llm.timeout) }); }

@@ -85,19 +85,24 @@ export async function analyzeImage(asset, prepared, nodes, config, fetchImpl) {
 // Compare downloaded bytes only. Never send material to a model or update caches.
 export async function compareVisuals(source,previous,client){
   const assets=discoverVisuals(source),old=previous.visuals||[];
-  const changed=[],unknown=[];
+  const changed=[],unknown=[],signatures=[];
   for(const [index,asset] of assets.entries()){
     const prior=old.find(x=>x.kind===asset.kind&&x.token===asset.token);
-    if(!prior){changed.push(asset.id);continue;}
-    if(!prior.fingerprint||!asset.token||index>=VISUAL_LIMITS.assets){unknown.push(asset.id);continue;}
+    if(!prior)changed.push(asset.id);
+    if((prior&&!prior.fingerprint)||!asset.token||index>=VISUAL_LIMITS.assets){unknown.push(asset.id);continue;}
     try{
       const media=await client.visualRequest(asset);
+      const fingerprint=hash(media.buffer);
+      const nodes=asset.kind==='whiteboard'&&(!prior||prior.nodeFingerprint)
+        ?hash(JSON.stringify(boardNodeContext(await client.visualRequest(asset,true)))):null;
+      signatures.push([asset.id,media.rendition,fingerprint,nodes]);
+      if(!prior)continue;
       if(media.rendition!==prior.rendition)unknown.push(asset.id);
-      else if(hash(media.buffer)!==prior.fingerprint)changed.push(asset.id);
+      else if(fingerprint!==prior.fingerprint||nodes&&nodes!==prior.nodeFingerprint)changed.push(asset.id);
     }catch{unknown.push(asset.id);}
   }
   for(const item of old)if(!assets.some(a=>a.kind===item.kind&&a.token===item.token))changed.push(item.id);
-  return {changed,unknown,scanned:assets.length};
+  return {changed:[...new Set(changed)],unknown,scanned:assets.length,fingerprint:hash(JSON.stringify(signatures))};
 }
 
 export async function enrichVisuals(source, { client, config, directory, taskId, enabled = true, onProgress = () => {}, analyzer = analyzeImage }) {
@@ -120,11 +125,11 @@ export async function enrichVisuals(source, { client, config, directory, taskId,
       Object.assign(asset, { preview: true, rendition, width: prepared.width, height: prepared.height, fingerprint: prepared.fingerprint });
       let nodes;
       if (asset.kind === 'whiteboard') {
-        try { nodes = boardNodeContext(await client.visualRequest(asset, true)); asset.nodeCount = nodes.count; if (!nodes.complete) asset.uncertainties.push('节点结构超过读取预算，仅使用画板图像'); }
+        try { nodes = boardNodeContext(await client.visualRequest(asset, true)); asset.nodeCount = nodes.count; asset.nodeFingerprint=hash(JSON.stringify(nodes)); if (!nodes.complete) asset.uncertainties.push('节点结构超过读取预算，仅使用画板图像'); }
         catch { asset.uncertainties.push('画板节点结构读取失败，仅使用画板图像'); }
       }
       // Reauthorize/download on each task; reuse analysis only when content and context match.
-      const cacheKey = hash(JSON.stringify({ analyzer: analyzer.toString(), schema: VISUAL_SCHEMA, limits: VISUAL_LIMITS, source: source.fingerprint, image: prepared.fingerprint, nodes, id: asset.id, kind: asset.kind, section: asset.references[0].section, model: config.llm.model, provider: config.llm.provider, baseUrl: config.llm.baseUrl, mode: config.llm.mode, outputFormat: config.llm.outputFormat }));
+      const cacheKey = hash(JSON.stringify({ analyzer: analyzer.toString(), schema: VISUAL_SCHEMA, limits: VISUAL_LIMITS, source: config.deltaVisualCache ? source.url : source.fingerprint, image: prepared.fingerprint, nodes, id: asset.id, kind: asset.kind, section: asset.references[0].section, model: config.llm.model, provider: config.llm.provider, baseUrl: config.llm.baseUrl, mode: config.llm.mode, outputFormat: config.llm.outputFormat }));
       const cacheFolder = join(directory, 'visual-cache'), cachePath = join(cacheFolder, `${cacheKey}.json`);
       let observation;
       if (config.llm.visualCache !== false) {
@@ -159,7 +164,8 @@ export async function enrichVisuals(source, { client, config, directory, taskId,
           if (!included) completed--;
         }
       }
-    } catch (error) { asset.status = 'failed'; asset.error = error instanceof AppError ? error.message : '视觉处理失败，请重试。'; }
+    } catch (error) { if(error.code==='AGENT_LIMIT')throw error;
+      asset.status = 'failed'; asset.error = error instanceof AppError ? error.message : '视觉处理失败，请重试。'; }
     onProgress(`图像处理 ${index + 1}/${assets.length}，已纳入 ${completed} 个资源`);
   }
   const partial = assets.filter(a => a.status === 'partial').length;

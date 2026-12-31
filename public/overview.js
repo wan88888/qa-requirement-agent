@@ -1,3 +1,4 @@
+import {agentPanel} from './agent.js';
 import {center,resume} from './center.js';
 const sameScope = (a, b) => a.projectId === b.projectId && a.versionId === b.versionId;
 const percent = (a,b) => b ? (100*a/b).toFixed(1).replace(/\.0$/, '') + '%' : '—';
@@ -116,6 +117,7 @@ export function overview(state, {escape:e,icon,link,date}) {
   return `<div class="page-heading"><h1>${scope?'我的工作台':'全部项目'}</h1>
     <a class="button primary" href="#${link('home')}">${icon('plus',16)} 新建需求</a></div>
     ${!scope ? `<section class="scope-hint"><span>${icon('layers',18)} ${state.projects.length?'当前展示全部记录，选择版本可复用项目设置。':'创建项目和版本，统一管理需求、用例与报告。'}</span><a class="text-button" href="#projects">${state.projects.length?'管理项目':'创建项目'} →</a></section>` : ''}
+    ${agentPanel(state,e)}
     <div class="quality-grid">${cards.map(([label,value,hint,to,focus])=>`<a ${focus&&to.startsWith('run/')?`data-focus-list="${focus}"`:''} href="#${link(to)}"><span>${label}</span><strong>${value}</strong><small>${hint}</small></a>`).join('')}</div>
 
     ${scope?resume(state,e):''}

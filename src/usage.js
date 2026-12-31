@@ -20,10 +20,11 @@ export function cost(usage, rate) {
   if (!rate || usage.input === null || usage.output === null || usage.cached > usage.input) return null;
   return ((usage.input - usage.cached) * rate.input + usage.cached * rate.cached + usage.output * rate.output) / 1e6;
 }
-export function startCall(config, operation, images) {
+export function startCall(config, operation, images, body, maxTokens) {
   const sink = context.getStore();
   const entry = { id: randomUUID(), operation, provider: config.llm.provider, model: config.llm.model, startedAt: new Date().toISOString(), imageCount: images.length, status: 'started', usage: normalizeUsage(null), estimatedUsd: null };
   entry.pricing = pricing(config.llm, entry.startedAt);
+  if(entry.pricing&&body)entry.reserveUsd=(Buffer.byteLength(JSON.stringify(body))*entry.pricing.input+(maxTokens||14000)*entry.pricing.output)/1e6;
   sink?.(entry);
   return (data, error) => {
     entry.usage = normalizeUsage(data); entry.estimatedUsd = cost(entry.usage, entry.pricing);

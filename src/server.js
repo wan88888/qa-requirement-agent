@@ -1,7 +1,10 @@
+import {agentSummary,ensure,guard,limits,monitor,policy,repair,seedDelta} from './agent.js';
+import {activeRules,evaluation} from './evaluation.js';
+import {createTeam} from './team.js';
 import {openDesign,performStage,selectTargets,designActions,designEdit,enhanceOptions,afterEdit} from './design.js';
 import {checkSuite,gate,digest} from './case-checks.js';
 import {rememberDecision,reviseDesk,compareDocument} from './desk.js';
-import {learningView, changeLearning, importBugs, prepareLearning, combineCases, learningSettings} from './learning.js';
+import {regressionRisks,learningView, changeLearning, importBugs, prepareLearning, combineCases, learningSettings} from './learning.js';
 import { evidenceRoute } from './evidence.js';
 import { attachRelease, selectRuns, releaseMarkdown, consolidate } from './release.js';
 import { createSyncService, manageDefects, runDetail, defectInfo } from './defects.js';
@@ -28,6 +31,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const ACTIVE = ['queued', 'reading', 'reviewing', 'validating', 'publishing'];
 
 function publicTask(task, full = false) {
+  if(task.options?.agent)task={...task,agent:agentSummary(task)};
   const checks=checkSuite(task);
   if (full) return { ...task, ...(checks?{checks,designGate:gate(task,{publish:true})}:{}), quality: qualityOf(task), qualitySummary: qualitySummary(task), usageSummary: usageSummary(task), executionSummary: task.execution ? executionSummary(task.execution) : null };
   const { source, report, events, execution, executions, quality, design, learning, generatedReport, usage, publish, ...rest } = task;
@@ -173,7 +177,7 @@ async function readJson(req) {
   catch { throw new AppError('请求 JSON 格式错误。'); }
 }
 
-export function createApp({ requireLogin = true, directory = resolve(process.env.DATA_DIR || join(root, 'data')), config = configuration(), reviewer = modelReview, clientFactory, visualAnalyzer, caseGenerator = generateCases, bugGenerator = generateBugReport, qaFactory = client => new QaFeishu(client), modelFetch = fetch, authFetch = fetch, authNow = Date.now } = {}) {
+export function createApp({ requireLogin = true, directory = resolve(process.env.DATA_DIR || join(root, 'data')), config = configuration(), reviewer = modelReview, clientFactory, visualAnalyzer, caseGenerator = generateCases, bugGenerator = generateBugReport, qaFactory = client => new QaFeishu(client), modelFetch = fetch, authFetch = fetch, authNow = Date.now, env=process.env } = {}) {
   const store = new Store(directory); store.recover();
   const auth = new FeishuAuth({ config: config.feishu.oauth || oauthConfiguration({}), directory, fetchImpl: authFetch, now: authNow });
   const login = new WorkspaceLogin({ directory, config: auth.config, fetchImpl: authFetch, now: authNow, hasRecords: () => store.hasRecords() });
@@ -181,6 +185,10 @@ export function createApp({ requireLogin = true, directory = resolve(process.env
   const modelSettings = new ModelSettings(directory, config.llm, modelFetch);
   config = { ...config, llm: modelSettings.active, feishu: { ...config.feishu, authReady: () => auth.enabled() ? auth.ready() : manual } };
   clientFactory ||= () => new FeishuClient({ ...config.feishu, ...(auth.enabled() ? { token: '', bearer: '', getToken: () => auth.accessToken() } : {}) });
+  const second=configuration(Object.fromEntries(Object.entries(env).filter(([k])=>k.startsWith('REVIEWER_LLM_')).map(([k,v])=>[k.slice(9),v])));
+  const hasSecond=()=>isModelReady(second)&&second.llm.model!==config.llm.model;
+  const {scan,agentTick,stop}=monitor({store,clientFactory,available:()=>isFeishuReady(config)&&!auth.isAuthorizing()});
+  const team=createTeam({store,login,env,authNow,authFetch,unlocked:id=>unlocked(id),saveReview});
   const imports = new Set();
   const defectLocks = new Map();
   const unlocked = id => { if (defectLocks.has(id)) throw new AppError('正在同步或写入缺陷，请稍后重试。',409); };
@@ -195,6 +203,8 @@ export function createApp({ requireLogin = true, directory = resolve(process.env
     if(gate(task)||!task.projectId||task.derivedFrom||task.status!=='completed'||q.pendingItems||task.kind==='bugs'||task.mode!=='live')return;
     const {projectId,versionId,defaults:d,version}=projectContext(store,task);
     const base={projectId,versionId,operator,automatic:true};
+    const a=task.options?.agent;
+    if(a&&(a.goal!=='plan'||task.design?.failed))return;
     if(task.kind==='review' && d.autoCases && task.sourceType==='feishu'){
       const prior=store.list().find(t=>!t.derivedFrom && t.options?.reviewId===task.id);
       if(prior)return {kind:'cases',id:prior.id,existing:true};
@@ -206,15 +216,20 @@ export function createApp({ requireLogin = true, directory = resolve(process.env
       if(!existing)launch(()=>run(next.id,input,config));
       return {kind:'cases',id:next.id};
     }
-    if(task.kind==='cases'&&d.autoPlan&&q.adoptedItems) {
+    if(task.kind==='cases'&&(a||d.autoPlan)&&q.adoptedItems) {
       const prior=store.listEntities('execution').find(r=>r.taskId===task.id);
-      if(prior)return {kind:'run',id:prior.id,existing:true};
+      if(prior){
+        if(a&&!a.planId)store.change(task.id,x=>{x.options.agent.planId=prior.id;});
+        return {kind:'run',id:prior.id,existing:true};
+      }
       const plan=createRun(task,{qualityRevision:q.revision,version:version.name,owner:d.owner||operator.name,environment:d.environment,build:d.build});
       store.saveEntity({...plan,...base});
+      if(a)store.change(task.id,x=>{x.options.agent.planId=plan.id;delete x.automationError;});
       return {kind:'run',id:plan.id};
     }
   }
   function saveReview(task,input,other,operator) {
+    guard(task);
     const before=qualitySummary(task);
     const decision=['feedback','batch-feedback'].includes(input.action);
     const undo=decision?rememberDecision(task,input):null;
@@ -246,14 +261,24 @@ export function createApp({ requireLogin = true, directory = resolve(process.env
         store.db.exec('COMMIT');
       }catch(error){store.db.exec('ROLLBACK');throw error;}
     }else store.save(updated);
+    if(updated.options?.agent?.level==='auto'&&input.action==='answer-question'&&updated.design.waiting&&updated.design.points.length&&!checkSuite(updated).open){
+      launch(()=>pipeline(task.id,'test_cases',operator,undefined,true));
+      return publicTask(store.get(task.id),true);
+    }
     if(autoFill){
       launch(()=>pipeline(task.id,'case_gap',operator,null,true));
       return publicTask(store.get(task.id),true);
     }
     const result=publicTask(updated,true);
     if((special||decision)&&(special||before.pendingItems>0 || (task.kind==='review'&&!before.pendingItems&&!task.report.issues.length&&input.targetId==='summary'&&input.status==='accepted'))){
-      try {result.next=advance(updated,operator);}
-      catch(error){result.automationError=error instanceof AppError?error.message:'自动衔接失败，请手动继续。';}
+      try {
+        result.next=advance(updated,operator);
+        if(updated.options?.agent)result.agent=agentSummary(store.get(updated.id));
+      }
+      catch(error){
+        result.automationError=error instanceof AppError?error.message:'自动衔接失败，请手动继续。';
+        if(updated.options?.agent)store.change(updated.id,x=>{x.automationError=result.automationError;});
+      }
     }
     if(updated.design&&updated.options.autoPublish&&updated.publish.status==='idle'&&!gate(updated,{publish:true})){
       launch(()=>publish(updated.id));
@@ -329,35 +354,57 @@ export function createApp({ requireLogin = true, directory = resolve(process.env
 
   const meter=id=>entry=>store.change(id,t=>{
     const calls=t.usage.calls,index=calls.findIndex(c=>c.id===entry.id);
+    if(index<0)guard(t,entry);
     if(index<0)calls.push(entry);else calls[index]=entry;
   });
-  async function pipeline(id,stage,operator,ids,automatic=false){
+  async function pipeline(id,stage,operator,ids,automatic=false,independent=false){
     const t=store.get(id),opts=t.options;
     const current=()=>digest([config.llm,t.projectId&&projectContext(store,t).project.revision,
       t.projectId&&store.db.prepare('SELECT body FROM qa_entities WHERE id=?').get('memory:'+t.projectId)?.body,
       opts.reviewId&&qualityOf(store.get(opts.reviewId)).revision]);
     try{
       const learning=prepareLearning(store,opts,t.source);
-      const step=(name,selection,auto=automatic)=>withMetering(meter(id),()=>performStage({
-        store,id,stage:name,operator,automatic:auto,learning,modelFetch,current,
-        config:{...config,projectMemory:learning?.memory},selection:selectTargets(store.get(id),name,selection)
-      }));
+      const step=(name,selection,auto=automatic,extra=false)=>{
+        const item=store.get(id);
+        guard(item);
+        if(extra)ensure(hasSecond(),'独立模型不可用。');
+        return withMetering(meter(id),()=>performStage({
+          store,id,stage:name,operator,automatic:auto,learning,modelFetch,current,
+          config:{...config,...(extra?second:{}),independent:extra,projectMemory:learning?.memory},
+          selection:extra?selection:selectTargets(item,name,selection)
+        }));
+      };
+      const unreviewed=()=>{
+        const item=store.get(id),retained=item.design.delta?.retained||[];
+        return checkSuite(item).missing.filter(id=>!retained.includes(id))
+          .sort((a,b)=>item.report.cases.find(c=>c.id===a).priority.localeCompare(item.report.cases.find(c=>c.id===b).priority)).slice(0,20);
+      };
+      const disputed=()=>checkSuite(store.get(id)).queue.filter(x=>['冲突','需核实'].includes(x.level)).map(x=>x.id).slice(0,10);
       if(stage==='design_points'){
-        if(await step(stage)&&!store.get(id).design.waiting)stage='test_cases';
+        if(await step(stage)&&!store.get(id).design.waiting){
+          if(opts.agent?.level==='manual'||store.get(id).options?.agent?.state==='paused')store.change(id,x=>{x.design.waiting=true;});
+          else stage='test_cases';
+        }
       }
       if(stage!=='design_points'){
-        const ok=await step(stage,ids);
-        if(ok&&stage==='test_cases'&&opts.aiReview&&checkSuite(store.get(id)).missing.length)await step('case_review');
+        let ok=await step(stage,independent?disputed():ids,automatic,independent);
+        if(ok&&opts.agent&&['test_cases','case_gap'].includes(stage)){
+          store.change(id,x=>{guard(x);x.status='completed';repair(x);x.status='reviewing';});
+        }
+        if(ok&&(stage==='test_cases'||opts.agent&&stage==='case_gap')&&opts.aiReview&&unreviewed().length)
+          ok=await step('case_review',unreviewed());
+        if(ok&&opts.agent?.second&&!independent&&disputed().length&&!store.get(id).design.stages.some(s=>s.independent))
+          await step('case_review',disputed(),true,true);
         const item=store.get(id);
-        if(stage==='test_cases'&&opts.autoGap&&item.design.generated&&!item.design.autoTried&&item.report.cases.length<80&&checkSuite(item).gaps.length)
+        if(ok&&stage==='test_cases'&&opts.autoGap&&item.design.generated&&!item.design.autoTried&&item.report.cases.length<80&&checkSuite(item).gaps.length)
           await step('case_gap',undefined,true);
       }
       const item=store.get(id);
       store.stage(id,'completed',item.design.error?'阶段未完成，可单独重试':item.design.waiting?'处理澄清后继续':'增强检查完成');
       const saved=store.get(id);
-      if(!gate(saved)){
+      if(!gate(saved)&&(!opts.agent||!saved.design.failed)){
         if(opts.autoPublish&&saved.publish.status==='idle'&&!gate(saved,{publish:true}))await publish(id);
-        if(stage==='case_review'||stage==='requirement_review'){
+        if(stage==='case_review'||stage==='requirement_review'||opts.agent){
           try{advance(saved,operator);}
           catch(error){store.change(id,t=>{t.automationError=error instanceof AppError?error.message:'自动衔接失败，请手动继续。';});}
         }
@@ -365,13 +412,19 @@ export function createApp({ requireLogin = true, directory = resolve(process.env
     }catch(e){
       const item=store.get(id);
       if(item.status==='completed')return;
-      if(!item.report)throw e;
+      if(item.options?.agent?.state==='paused'&&item.design?.points.length&&!item.design.generated)
+        store.change(id,x=>{x.design.waiting=true;});
+      if(!item.report){
+        if(!item.options?.agent)throw e;
+        store.change(id,x=>{x.error=e instanceof AppError?e.message:'阶段未完成';});
+        store.stage(id,'failed','阶段暂停');return;
+      }
       store.change(id,t=>{t.design.error=e instanceof AppError?e.message:'未完成，请核对配置后重试。';});
       store.stage(id,'completed','阶段暂停');
     }
   }
   async function run(id, input, taskConfig) {
-    store.change(id, task => { task.usage = { calls: [] }; });
+    store.change(id, task => { task.usage ??= { calls: [] }; });
     return withMetering(meter(id), async () => {
     try {
       // Capture both links synchronously before external I/O, including the exact confirmed revision.
@@ -389,9 +442,23 @@ export function createApp({ requireLogin = true, directory = resolve(process.env
       } else if (input.sourceType === 'feishu') {
         const client = clientFactory();
         try {
-          source = safeRequirement(await client.fetchDocument(input.url));
+          try{source=safeRequirement(await client.fetchDocument(input.url));}
+          catch(error){
+            if(!input.agent||![429,502,503,504].includes(error.status)||error.code==='FEISHU_TOOL_ERROR')throw error;
+            guard(store.get(id));
+            store.stage(id,'reading','临时读取失败，重试一次');
+            source=safeRequirement(await client.fetchDocument(input.url));
+          }
+          guard(store.get(id));
+          if(input.deltaFrom){
+            ensure(source.fingerprint===input.expectedFingerprint,'原文又有变更，请重新检查。');
+            const previous=store.get(input.deltaFrom);
+            revision(previous.quality.revision,input.deltaRevision);
+            const visual=await compareVisuals(source,previous.source,client);
+            ensure(!visual.unknown.length&&visual.fingerprint===input.expectedVisual,'图像或画板又有变化，请重新检查。');
+          }
           store.change(id, task => { task.source = source; task.title = source.title; });
-          source = await enrichVisuals(source, { client, config: taskConfig, directory, taskId: id, enabled: input.includeVisuals, analyzer: visualAnalyzer, onProgress: message => store.stage(id, 'reading', message) });
+          source = await enrichVisuals(source, { client, config: input.agent?{...taskConfig,deltaVisualCache:true}:taskConfig, directory, taskId: id, enabled: input.includeVisuals, analyzer: visualAnalyzer, onProgress: message => store.stage(id, 'reading', message) });
         } finally { await client.close(); }
       } else source = parseSource(input.sourceType === 'sample' ? DEMO_DOCUMENT.content : input.content, input.title);
       store.change(id, task => { task.source = source; task.title = source.title; });
@@ -401,8 +468,21 @@ export function createApp({ requireLogin = true, directory = resolve(process.env
         if(review)revision(qualityOf(store.get(review.id)).revision,input.reviewRevision);
         store.change(id,t=>{
           t.options??=input;
+          guard(t);
           openDesign(t,review);
+          if(input.agent){
+            t.design.regression=regressionRisks(store,t).filter(r=>r.unlinked&&
+              (source.content.includes(r.module)||r.examples.some(x=>source.content.includes(x.title))))
+              .slice(0,5).map(r=>({module:r.module,examples:r.examples.filter(x=>!x.linked).slice(0,3).map(x=>x.title)}));
+            t.design.rules=activeRules(store,t).map(({action,quote,module,preconditions,expected})=>({action,quote,module,preconditions,expected}));
+            if(input.deltaFrom){
+              const old=store.get(input.deltaFrom);
+              revision(old.quality.revision,input.deltaRevision);
+              seedDelta(t,old);
+            }
+          }
         });
+        if(store.get(id).design.generated){store.stage(id,'completed','增量草稿待确认');return;}
         await pipeline(id,input.kind==='cases'?'design_points':'requirement_review',input.operator);
         return;
       }
@@ -449,23 +529,46 @@ export function createApp({ requireLogin = true, directory = resolve(process.env
       if (!oauthCallback && !homepageNavigation && ((req.headers.origin && req.headers.origin !== url.origin) || req.headers['sec-fetch-site'] === 'cross-site')) throw new AppError('不允许跨站访问本地评审服务。', 403);
       const clearCookie = `${AUTH_COOKIE}=; HttpOnly; SameSite=Lax; Path=/api/auth/feishu; Max-Age=0`;
       const readCookie = name => (req.headers.cookie || '').split(';').map(s => s.trim()).find(s => s.startsWith(name + '='))?.slice(name.length + 1);
+      const guest=team.session(readCookie(LOGIN_COOKIE));
       const user = login.user(auth.session, readCookie(LOGIN_COOKIE));
       const sessionCookie = (ticket, ttl) => `${LOGIN_COOKIE}=${ticket}; HttpOnly; SameSite=Lax; Path=/api; Max-Age=${ttl}`;
       const operator={id:user?auth.session.browser.profile.key:'local',name:user?.name||'本地用户'};
-      if (path === '/api/auth/session' && req.method === 'GET') return json(200, { authenticated: !!user, user, configured: auth.configured(), error: auth.lastError || auth.configError(), redirectOrigin: auth.redirectUrl()?.origin });
+      if (path === '/api/auth/session' && req.method === 'GET') return json(200, { authenticated: !!user||!!guest, member:!!guest, team:team.enabled, user:guest?{name:guest.name}:user, configured: auth.configured(), error: auth.lastError || auth.configError(), redirectOrigin: auth.redirectUrl()?.origin });
       if (oauthCallback) {
         const cookie = readCookie(AUTH_COOKIE);
         let ticket;
-        try { ticket = await auth.complete(url.searchParams, cookie, url.origin, login); }
+        try { ticket = team.isMemberLogin(url.searchParams.get('state'))?
+          await team.complete(url.searchParams,cookie,url.origin):await auth.complete(url.searchParams, cookie, url.origin, login); }
         catch { res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' }); return res.end('<!doctype html><html lang="zh-CN"><meta charset="UTF-8"><title>飞书授权未完成</title><p>登录请求已过期或浏览器不匹配，请使用发起登录的电脑浏览器重新授权。</p><a href="/#login">返回工作台登录</a></html>'); }
         res.writeHead(303, { Location: ticket ? '/#welcome' : '/#login', 'Set-Cookie': ticket ? [clearCookie, sessionCookie(ticket, LOGIN_SECONDS)] : clearCookie }); return res.end();
       }
       if (path === '/api/auth/feishu/start' && req.method === 'POST') {
-        const options = await readJson(req); assertIdle();
+        const options = await readJson(req);
+        if(options?.member===true){
+          const attempt=team.start(url.origin);
+          res.setHeader('Set-Cookie', AUTH_COOKIE+'='+attempt.cookie+'; HttpOnly; SameSite=Lax; Path=/api/auth/feishu; Max-Age=300');
+          return json(200,{authorizationUrl:attempt.authorizationUrl});
+        }
+        assertIdle();
         if ((options?.createRecords||options?.updateRecords) && !user) throw new AppError('请先登录再补充授权。',403);
         const login = auth.start(url.origin, options?.createRecords === true,options?.updateRecords===true);
         res.setHeader('Set-Cookie', `${AUTH_COOKIE}=${login.cookie}; HttpOnly; SameSite=Lax; Path=/api/auth/feishu; Max-Age=${login.expiresIn}`);
         return json(200, { authorizationUrl: login.authorizationUrl, expiresIn: login.expiresIn });
+      }
+      if(guest&&path.startsWith('/api/')){
+        if(path==='/api/team'&&req.method==='GET')return json(200,team.inbox(guest));
+        if(path==='/api/team'&&req.method==='POST'){
+          const b=await readJson(req);
+          ensure(team.session(readCookie(LOGIN_COOKIE)),'请重新登录。',401);
+          const {projectId,versionId}=projectContext(store,b);
+          return json(200,await team.act({projectId,versionId},b,guest));
+        }
+        if(path==='/api/auth/feishu/logout'&&req.method==='POST'){
+          await readJson(req);
+          team.logout(readCookie(LOGIN_COOKIE));
+          res.setHeader('Set-Cookie',sessionCookie('',0));return json(200,{ok:true});
+        }
+        throw new AppError('成员仅可访问所属项目的协作区。',403);
       }
       if (requireLogin && path.startsWith('/api/') && !user) throw new AppError('请使用飞书账号登录工作台。', 401, 'WORKSPACE_LOGIN_REQUIRED');
       if (['/api/auth/feishu/logout', '/api/auth/feishu/cancel'].includes(path) && req.method === 'POST') {
@@ -479,6 +582,93 @@ export function createApp({ requireLogin = true, directory = resolve(process.env
         if (path.endsWith('/check')) return json(200, await modelSettings.check(values));
         config = { ...config, llm: modelSettings.save(values, body) };
         return json(200, publicModelConfig(config));
+      }
+      const agentRoute=path.match(/^\/api\/agent\/([a-f0-9-]{36})\/([a-f0-9-]{36})$/);
+      if(agentRoute){
+        const scope={projectId:agentRoute[1],versionId:agentRoute[2]};
+        projectContext(store,scope);
+        const scoped=t=>t.projectId===scope.projectId&&t.versionId===scope.versionId;
+        const watches=()=>store.listEntities('watch').filter(scoped);
+        if(req.method==='GET')return json(200,{second:hasSecond(),watches:watches(),evaluation:evaluation(store,scope),
+          team:team.view(scope,operator)});
+        ensure(req.method==='POST','请求方式无效。',405);
+        const b=await readJson(req);
+        ensure(b&&typeof b==='object'&&!Array.isArray(b),'请求格式无效。',400);
+        if(['freeze','revoke','activate'].includes(b.action))return json(200,evaluation(store,scope,b,operator));
+        if(b.action==='team')return json(200,await team.act(scope,b,operator,auth.session?.browser?.profile?.tenant));
+        const t=b.taskId?store.get(b.taskId):null;
+        if(t)ensure(scoped(t)&&!t.derivedFrom,'目标不属于当前范围。',403);
+        assertNotAuthorizing();
+        if(b.action==='scan'&&t){
+          const current=watches().find(x=>x.taskId===t.id);
+          return json(200,await scan(t,b.minutes||current?.minutes||0));
+        }
+        if(b.action==='stop'&&t){
+          const w=watches().find(x=>x.taskId===t.id);
+          ensure(w,'未设置监控。');
+          return json(200,stop(w));
+        }
+        const capacity=()=>ensure(store.list().filter(x=>ACTIVE.includes(x.status)).length<2,'已有两个任务正在执行。',429);
+        if(b.action==='start'||b.action==='delta'){
+          capacity();
+          const key=req.headers['idempotency-key'];
+          ensure(typeof key==='string'&&/^[A-Za-z0-9_-]{8,128}$/.test(key),'缺少请求标识。',400);
+          const delta=b.action==='delta',a=policy(b,hasSecond());
+          const w=delta&&watches().find(x=>x.taskId===t?.id);
+          if(delta){
+            guard(t||{});
+            ensure(t?.design?.generated&&t.design.confirmed&&w?.changed&&w.time===b.time&&!w.visual.unknown.length&&a.goal!=='review','请先检查变更并确认来源测试范围，资源未知时不能增量生成。');
+            revision(t.quality.revision,w.revision);
+          }
+          const input=versionTaskInput(store,{...scope,kind:a.goal==='review'?'review':'cases',mode:'live',sourceType:'feishu',
+            designMode:'enhanced',url:delta?t.source.url:b.url,deferDestination:true,includeVisuals:delta?true:b.includeVisuals,
+            aiReview:a.goal!=='review'&&a.level!=='manual',autoGap:a.level==='auto'},config);
+          Object.assign(input,{operator,agent:a,incremental:false});
+          if(delta)Object.assign(input,{deltaFrom:t.id,deltaRevision:w.revision,expectedFingerprint:w.fingerprint,expectedVisual:w.visual.fingerprint});
+          if(!delta){
+            const active=store.list().find(x=>scoped(x)&&x.options?.agent&&x.options.url===input.url&&
+              x.options.agent.goal===a.goal&&x.options.agent.state==='active'&&ACTIVE.includes(x.status));
+            if(active)return json(200,{id:active.id});
+          }
+          const result=store.create(input,'agent-'+(delta?digest([t.id,w.revision,w.fingerprint,w.visual.fingerprint]):key));
+          if(!result.existing)launch(()=>run(result.task.id,input,config));
+          return json(200,{id:result.task.id});
+        }
+        const a=t?.options?.agent;
+        ensure(a&&a.state!=='cancelled'&&t.status!=='publishing','当前任务不可操作。');
+        if(b.action==='pause'||b.action==='cancel'){
+          a.state=b.action==='pause'?'paused':'cancelled';
+          t.events.push({time:new Date().toISOString(),text:a.state==='paused'?'暂停后续阶段':'取消后续阶段',operator});
+          return json(200,agentSummary(store.save(t)));
+        }
+        ensure(b.action==='resume'&&!ACTIVE.includes(t.status),'请等待当前步骤完成。');
+        capacity();
+        Object.assign(a,limits({...a,...b}),{state:'active'});
+        const d=t.design;
+        const waiting=d?.questions.some(q=>q.blocking&&['pending','deferred'].includes(q.status));
+        if(waiting&&a.goal!=='review'&&!d.generated){
+          d.waiting=true;delete d.error;store.save(t);
+          return json(200,{id:t.id});
+        }
+        t.events.push({time:new Date().toISOString(),text:'继续任务 · 调用上限 '+a.maxCalls,operator});
+        t.error=null;
+        store.save(t);
+        if(!d)launch(()=>run(t.id,t.options,config));
+        else{
+          const stage=d.failed||(d.waiting||t.kind==='cases'&&!d.generated?(d.points.some(p=>!p.retained)?'test_cases':'design_points'):null);
+          if(stage){
+            const last=d.stages.at(-1);
+            const retry=last?.name===stage&&['failed','interrupted','stale'].includes(last.state);
+            const selection=retry&&last.selection?.length?last.selection:undefined;
+            launch(()=>pipeline(t.id,stage,operator,selection,false,retry&&!!last.independent));
+          }
+          else if(t.kind==='cases'&&d.generated&&t.options.aiReview&&checkSuite(t).missing.length)
+            launch(()=>pipeline(t.id,'case_review',operator));
+          else if(t.kind==='cases'&&d.generated&&t.options.autoGap&&!d.autoTried&&checkSuite(t).gaps.length)
+            launch(()=>pipeline(t.id,'case_gap',operator,undefined,true));
+          else {delete d.error;store.save(t);advance(t,operator);}
+        }
+        return json(200,{id:t.id});
       }
       const learningRoute=path.match(/^\/api\/learning\/([a-f0-9-]{36})\/([a-f0-9-]{36})$/);
       if(learningRoute) {
@@ -505,7 +695,7 @@ export function createApp({ requireLogin = true, directory = resolve(process.env
         }
         return await projectRoutes({ store, path, includeVersions: url.searchParams.get('versions') === '1', method: req.method, body: () => req.method==='PATCH' ? patch : readJson(req), json, allowedHosts: config.feishu.allowedHosts });
       }
-      if (path === '/api/config' && req.method === 'GET') return json(200, { version: '1.6.0', features: {defects:true,release:true}, model: publicModelConfig(config), providers: MODEL_PROVIDERS, feishu: { configured: isFeishuReady(config), mode: auth.enabled() ? 'oauth' : manual ? 'manual' : 'none', oauth: auth.status() }, dimensions: DIMENSIONS, maxDocumentChars: MAX_DOCUMENT_CHARS });
+      if (path === '/api/config' && req.method === 'GET') return json(200, { version: '1.7.0', features: {agent:true,defects:true,release:true}, model: publicModelConfig(config), providers: MODEL_PROVIDERS, feishu: { configured: isFeishuReady(config), mode: auth.enabled() ? 'oauth' : manual ? 'manual' : 'none', oauth: auth.status() }, dimensions: DIMENSIONS, maxDocumentChars: MAX_DOCUMENT_CHARS });
       if (path === '/api/sample' && req.method === 'GET') return json(200, DEMO_DOCUMENT);
       const imageMatch = path.match(/^\/api\/tasks\/([a-f0-9-]{36})\/visuals\/(V\d{3,})\.png$/);
       if (imageMatch && req.method === 'GET') {
@@ -545,6 +735,7 @@ export function createApp({ requireLogin = true, directory = resolve(process.env
         if(!d)throw new AppError('该任务未启用增强检查。',404);
         if(!action&&req.method==='GET')return json(200,{...d,checks:checkSuite(task),revision:task.quality.revision});
         if(!action||task.kind!=='cases'||!body||req.method!=='POST'||task.derivedFrom)throw new AppError('无效的增强操作。');
+        guard(task);
         const key=req.headers['idempotency-key'];
         if(typeof key!=='string'||!/^[A-Za-z0-9_-]{8,128}$/.test(key))throw new AppError('缺少有效的请求标识。');
         const hash=digest([action,body]),prior=d.requests.find(r=>r.key===key);
@@ -559,7 +750,7 @@ export function createApp({ requireLogin = true, directory = resolve(process.env
         const resume=action==='resume';
         if(resume?(!d.waiting||d.generated||d.questions.some(q=>q.blocking&&['pending','deferred'].includes(q.status))):
           (!d.generated||!['case_gap','case_review'].includes(body.stage)))throw new AppError('阶段已完成或有未处理的阻塞问题。',409);
-        const stage=resume?(d.points.length?'test_cases':'design_points'):body.stage;
+        const stage=resume?(d.points.some(p=>!p.retained)?'test_cases':'design_points'):body.stage;
         if(!resume&&!Array.isArray(stage==='case_gap'?body.pointIds:body.caseIds))throw new AppError('请明确选择本轮复核或补缺目标。');
         const ids=selectTargets(task,stage,stage==='case_gap'?body.pointIds:body.caseIds);
         d.requests.push({key,hash,stage,revision:body.revision});
@@ -733,16 +924,16 @@ export function createApp({ requireLogin = true, directory = resolve(process.env
         finally { await client.close(); }
       }
       if (req.method === 'GET') {
-        const assets = { '/design.js':['design.js','text/javascript'], '/center.js':['center.js','text/javascript'], '/desk.js':['desk.js','text/javascript'], '/wizard.js':['wizard.js','text/javascript'], '/desk.css':['desk.css','text/css'], '/learning.js':['learning.js','text/javascript'], '/execution.js':['execution.js','text/javascript'], '/flow.js':['flow.js','text/javascript'], '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/workspace.js': ['workspace.js', 'text/javascript'], '/overview.js': ['overview.js','text/javascript'], '/projects.js': ['projects.js', 'text/javascript'], '/styles.css': ['styles.css', 'text/css'], '/favicon.svg': ['favicon.svg', 'image/svg+xml'] };
+        const assets = { '/agent.js':['agent.js','text/javascript'], '/design.js':['design.js','text/javascript'], '/center.js':['center.js','text/javascript'], '/desk.js':['desk.js','text/javascript'], '/wizard.js':['wizard.js','text/javascript'], '/desk.css':['desk.css','text/css'], '/learning.js':['learning.js','text/javascript'], '/execution.js':['execution.js','text/javascript'], '/flow.js':['flow.js','text/javascript'], '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/workspace.js': ['workspace.js', 'text/javascript'], '/overview.js': ['overview.js','text/javascript'], '/projects.js': ['projects.js', 'text/javascript'], '/styles.css': ['styles.css', 'text/css'], '/favicon.svg': ['favicon.svg', 'image/svg+xml'] };
         if (assets[path]) { const [file, type] = assets[path]; res.setHeader('Content-Type', `${type}; charset=utf-8`); return res.end(await readFile(join(root, 'public', file))); }
       }
       throw new AppError('页面或接口不存在。', 404, 'NOT_FOUND');
     } catch (error) { if (!res.headersSent) json(error instanceof AppError ? error.status : 500, { error: error instanceof AppError ? error.message : '服务发生异常，请重试。', code: error.code || 'INTERNAL_ERROR' }); else res.end(); }
   });
   let timer;
-  server.once('listening',()=>{timer=setInterval(()=>tick().catch(()=>{}),15000);timer.unref();});
+  server.once('listening',()=>{timer=setInterval(()=>{tick().catch(()=>{});agentTick().catch(()=>{});},15000);timer.unref();});
   server.once('close',()=>clearInterval(timer));
-  return { server, store, auth, tick, async idle() { while (pending.size) await Promise.allSettled([...pending]); } };
+  return { server, store, auth, tick, agentTick, async idle() { while (pending.size) await Promise.allSettled([...pending]); } };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

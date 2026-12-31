@@ -1,3 +1,4 @@
+import {explicitRule,applies} from './rules.js';
 import {hash} from './review.js';
 
 export const digest=value=>hash(JSON.stringify(value));
@@ -36,7 +37,7 @@ export function checkSuite(t){
   const findings=[],seen=new Map(),byCase={},assessed=[],unknown=[],conflicts=[],gaps=[],manual=[],covered=[];
   const points=d.points.filter(p=>p.status!=='excluded');
   const partial=d.partial||open.length>0||!q.baselineComplete||!d.confirmed||points.some(p=>p.status!=='confirmed');
-  const links={};
+  const links={},queue=[];
   for(const c of cases){
     const stamp=caseStamp(c),id=c.id;
     const entries=byCase[id]=[];
@@ -79,6 +80,15 @@ export function checkSuite(t){
         }else flag('AMBIGUOUS','无法唯一判定边界预期方向，请人工核对。');
       }else flag('AMBIGUOUS','边界操作缺少唯一可核对的输入值和单位。');
     }
+    if(b?.kind!=='visual'&&b?.text===c.quote&&c.steps.length===1){
+      const step=c.steps[0],explicit=explicitRule(c.quote,step.action,step.expected);
+      if(explicit){
+        known=true;
+        if(!explicit.match)flag('EXPLICIT_CONFLICT',explicit.kind+'与原文冲突，应为'+explicit.expected,true,{stepIndex:0,expected:explicit.expected});
+      }
+      for(const r of d.rules||[])if(applies(r,c)&&step.expected!==r.expected)
+        flag('MEMORY','已核准的项目经验提示预期可能有误，请人工核对。',true,null,'memory',r.expected);
+    }
     for(const p of current){
       if(p.value!=null&&(!rule||!c.steps.some(s=>measure(s.action,rule)===p.value))){
         flag('WRONG_POINT','实际输入未命中测试点 '+p.id+' 的边界值 '+p.value,true);
@@ -89,7 +99,14 @@ export function checkSuite(t){
       if(judgement.verdict==='match')known=true;
       else flag('SEMANTIC',judgement.reason,judgement.verdict==='conflict',judgement.patch,'ai',judgement.quote);
     }
-    if(entries.some(x=>x.code==='RANGE_OUTCOME_CONFLICT'||x.code==='SEMANTIC'&&x.block))conflicts.push(id);
+    const second=d.second?.[id];
+    if(second?.stamp===stamp){
+      if(second.verdict==='conflict'||judgement?.stamp===stamp&&judgement.verdict!=='unknown'&&second.verdict!==judgement.verdict)
+        flag('DISPUTED','独立复核有分歧：'+second.reason,true,null,'second',second.quote);
+    }
+    if(entries.some(x=>['RANGE_OUTCOME_CONFLICT','EXPLICIT_CONFLICT','DISPUTED'].includes(x.code)||x.code==='SEMANTIC'&&x.block))conflicts.push(id);
+    if(q.feedback[id]?.status!=='dismissed')queue.push({id,priority:c.priority,
+      level:conflicts.includes(id)?'冲突':entries.length||c.priority==='P0'&&!known?'需核实':known?'依据充分':'未评估'});
     if(approved(q.feedback[id])||known||conflicts.includes(id))assessed.push(id);
     if(judgement?.stamp!==stamp||judgement.verdict==='unknown')unknown.push(id);
   }
@@ -113,11 +130,14 @@ export function checkSuite(t){
   const checked=active.filter(c=>assessed.includes(c.id)&&!byCase[c.id].some(f=>['SOURCE','AMBIGUOUS','EMPTY','WRONG_POINT','CONTEXT','UNLINKED'].includes(f.code)||f.code==='SEMANTIC'&&!f.block));
   const unreviewed=active.filter(c=>unknown.includes(c.id)).map(c=>c.id);
   const missing=active.filter(c=>unknown.includes(c.id)&&!d.waivers[c.id+':'+caseStamp(c)]).map(c=>c.id);
-  return {open:open.length,blocked,findings,conflicts:conflicts.filter(id=>active.some(c=>c.id===id)),gaps,manual,covered,mapped:[...mapped],unknown,unreviewed,missing,partial,
+  const order=['冲突','需核实','未评估','依据充分'];
+  queue.sort((a,b)=>order.indexOf(a.level)-order.indexOf(b.level)||a.priority.localeCompare(b.priority));
+  return {queue,open:open.length,blocked,findings,conflicts:conflicts.filter(id=>active.some(c=>c.id===id)),gaps,manual,covered,mapped:[...mapped],unknown,unreviewed,missing,partial,
     metrics:{functional:score(),consistent:stat(checked.filter(c=>!conflicts.includes(c.id)).length,checked.length),
       complete:stat(active.filter(complete).length,active.length),boundary:score('boundary'),exception:score('exception')}};
 }
 export function gate(t,{publish=false,subset=false}={}){
+  if(t.options?.agent&&t.options.agent.state!=='active')return '任务已暂停或取消。';
   if(!t.design)return '';
   const d=t.design,s=checkSuite(t);
   if(d.waiting)return '请完成澄清并继续生成。';

@@ -58,6 +58,7 @@ export class Store {
       if (['completed','failed'].includes(task.status) &&
           !['creating','verifying'].includes(task.publish.status) &&
           !task.usage?.calls?.some(call => call.status === 'started')) continue;
+      if(task.options?.agent?.state==='active')task.options.agent.state='paused';
       const stage=task.design?.stages.at(-1);
       if(stage?.state==='running'){
         stage.state='interrupted';stage.finishedAt=new Date().toISOString();

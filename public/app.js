@@ -4,6 +4,7 @@ import {connectCenter,resumeKey} from './center.js';
 import {suggestFields} from './wizard.js';
 import {createLearning} from './learning.js';
 import { trail, rollup, planChooser } from './flow.js';
+import {controls,memberPage,bindAgent} from './agent.js';
 import { overview } from './overview.js';
 import { createProjects } from './projects.js';
 import { createWorkspace } from './workspace.js';
@@ -77,6 +78,7 @@ function loginPage() {
     <p>使用飞书账号登录，即可评审需求、生成测试用例和版本测试报告。</p>
     ${error ? `<p class="auth-error" role="alert">${escape(error)}</p>` : ''}
     ${wrongOrigin ? `<a class="button primary" href="${escape(redirectOrigin)}/">在已配置的回调地址登录 ${icon('arrow', 16)}</a>` : `<button class="button primary" data-action="login-feishu" ${configured ? '' : 'disabled'}>使用飞书登录 ${icon('arrow', 16)}</button>`}
+    ${state.login.team&&!wrongOrigin?'<button class="text-button" data-agent="login">项目成员登录</button>':''}
     <small>${configured ? '请使用自己的飞书账号。首次登录会将本地工作台绑定到该账号。' : '请先在本地 .env 配置飞书 App ID、App Secret 和回调地址，重启服务后刷新此页。'}</small>
   </section></main>`;
 }
@@ -506,7 +508,7 @@ function render() {
   const page = scopedForm.test(path) || fromPath.test(path) ? path.split('/')[0] : path;
   let content;
   if (page === 'overview') content = overview(state, {escape,icon,link,date});
-  else if (page.startsWith('review/')) content = state.selected ? reportPage(state.selected) + workspace.taskPanel(state.selected) : '<div class="boot">正在读取报告…</div>';
+  else if (page.startsWith('review/')) content = state.selected ? controls(state.selected,escape)+reportPage(state.selected) + workspace.taskPanel(state.selected) : '<div class="boot">正在读取报告…</div>';
   else if (page === 'cases' || page === 'bugs') content = qaForm(page);
   else if (page==='learning') content=learning.page();
   else if (projectPath.test(page)) content = projects.page(page);
@@ -564,6 +566,12 @@ async function loadRoute() {
       state.config = null; state.tasks = []; state.selected = null; state.scope=null; state.projects=[];
       render(); return;
     }
+    if(state.login.member){
+      state.config=null;state.selected=null;state.scope=null;state.tasks=[];state.projects=[];state.agent=null;
+      state.inbox=await api('/team');
+      $('#app').innerHTML=memberPage(state.inbox,escape);
+      return;
+    }
     if (path === 'welcome' || path === 'login') {
       if (path === 'login' && state.login.error) toast(state.login.error);
       path = destination(sessionStorage.getItem('afterLogin'));
@@ -607,6 +615,9 @@ async function loadRoute() {
     const memory=scope&&['overview','learning','home','cases','bugs'].includes(page)
       ?await api('/learning/'+scope.project.id+'/'+scope.version.id+(page==='learning'?'':page==='overview'?'?settings=1&pending=1':'?settings=1')):null;
     if (generation !== routeGeneration) return;
+    const agent=page==='overview'&&scope&&config.features?.agent?await api('/agent/'+scope.project.id+'/'+scope.version.id):null;
+    if(generation!==routeGeneration)return;
+    state.agent=agent;
     state.learning=memory;
     if(page==='learning'&&state.scope?.project.id!==scope?.project.id)learning.setTab('entries');
     if(page==='learning'&&sessionStorage.getItem('qa-candidates')===path){
@@ -628,7 +639,7 @@ async function loadRoute() {
     render(); schedulePoll();
     if (page==='bugs' && qaDraft.bugs.url) void loadBaseSchema(qaDraft.bugs.tableId);
     if (page==='bugs' && scope) refreshPlans(generation,inScope);
-    if (page==='overview' && (scope?.project.defaults.autoSync||state.tasks.some(t=>!['completed','failed'].includes(t.status)))) refreshOverview(generation,inScope);
+    if (page==='overview' && (state.agent?.watches.some(w=>w.minutes)||scope?.project.defaults.autoSync||state.tasks.some(t=>!['completed','failed'].includes(t.status)))) refreshOverview(generation,inScope);
     window.scrollTo(0, 0);
   } catch (error) { if (generation !== routeGeneration) return; if (!state.login?.authenticated) { $('#app').innerHTML = '<div class="boot">无法连接本地服务，请刷新重试。</div>'; return; } $('#app').innerHTML = shell(`<div class="panel error-page"><h1>暂时无法打开页面</h1><p>${escape(error.message)}</p><a class="button primary" href="#overview">返回工作台</a></div>`); }
 }
@@ -665,9 +676,17 @@ function refreshOverview(generation,inScope) {
     try {
       const [tasks,runs] = await Promise.all([api('/tasks'),api('/runs')]);
       if (generation !== routeGeneration) return;
-      state.tasks = tasks.filter(inScope);state.runs=runs.filter(inScope);
-      render();
-      if (state.scope?.project.defaults.autoSync||state.tasks.some(t=>!['completed','failed'].includes(t.status))) refreshOverview(generation,inScope);
+      const monitoring=state.agent?.watches.some(w=>w.minutes);
+      if(!document.querySelector('.agent-grid>details[open]')){
+        if(state.agent&&state.scope){
+          const data=await api('/agent/'+state.scope.project.id+'/'+state.scope.version.id);
+          if(generation!==routeGeneration)return;
+          state.agent=data;
+        }
+        state.tasks = tasks.filter(inScope);state.runs=runs.filter(inScope);
+        render();
+      }
+      if (monitoring||state.scope?.project.defaults.autoSync||state.tasks.some(t=>!['completed','failed'].includes(t.status))) refreshOverview(generation,inScope);
     } catch (error) { toast(error.message); }
   }, state.tasks.some(t=>!['completed','failed'].includes(t.status))?2500:30000);
 }
@@ -904,6 +923,7 @@ document.addEventListener('click', async event => {
     }
   } catch (error) { toast(error.message); if (['login-feishu', 'logout-feishu', 'cancel-feishu'].includes(el.dataset.action)) await loadRoute(); }
 });
+bindAgent({state,api,toast,loadRoute,navigate});
 window.addEventListener('hashchange', loadRoute);
 window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
 document.addEventListener('visibilitychange', async () => {

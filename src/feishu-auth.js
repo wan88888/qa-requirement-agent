@@ -66,9 +66,9 @@ export class TokenVault {
 }
 
 export class FeishuAuth {
-  constructor({ config, directory, fetchImpl = fetch, now = Date.now }) {
+  constructor({ config, directory, fetchImpl = fetch, now = Date.now, identityOnly = false }) {
     this.config = config; this.fetch = fetchImpl; this.now = now;
-    this.vault = new TokenVault(directory); this.session = null; this.pending = null;
+    this.vault = identityOnly ? {load:()=>null,save:()=>{}} : new TokenVault(directory); this.session = null; this.pending = null;
     this.refreshing = null; this.completing = false; this.generation = 0; this.lastError = null;
     try {
       const saved = this.vault.load();

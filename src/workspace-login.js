@@ -7,7 +7,7 @@ export const LOGIN_COOKIE = 'clarity_workspace';
 export const LOGIN_SECONDS = 7 * 86400;
 const digest = value => createHash('sha256').update(value).digest('hex');
 const validId = s => typeof s === 'string' && s.length > 0 && s.length <= 128;
-const identityKey = (app, tenant, id) => digest(JSON.stringify([app, tenant, id]));
+export const identityKey = (app, tenant, id) => digest(JSON.stringify([app, tenant, id]));
 const denied = message => new AppError(message, 403, 'WORKSPACE_IDENTITY_DENIED');
 
 export class WorkspaceLogin {
@@ -22,7 +22,7 @@ export class WorkspaceLogin {
       if (error.code !== 'ENOENT') throw new Error('工作台账号绑定文件无法读取，未开放访问。');
     }
   }
-  async identify(token) {
+  async identify(token,{member=false}={}) {
     let profile;
     try {
       const res = await this.fetchImpl('https://open.feishu.cn/open-apis/authen/v1/user_info', { headers: { Authorization: 'Bearer ' + token }, redirect: 'error', signal: AbortSignal.timeout(15000) });
@@ -32,7 +32,7 @@ export class WorkspaceLogin {
     if (!validId(profile?.open_id) || !validId(profile?.tenant_key)) throw denied('未能核验飞书用户与企业身份，请重新登录。');
     const tenants = this.config.allowedTenants || [];
     if (tenants.length && !tenants.includes(profile.tenant_key)) throw denied('当前企业不在工作台允许登录的范围内。');
-    if (this.config.ownerOpenId && this.config.ownerOpenId !== profile.open_id) throw denied('请使用本工作台绑定的飞书账号登录。');
+    if (!member && this.config.ownerOpenId && this.config.ownerOpenId !== profile.open_id) throw denied('请使用本工作台绑定的飞书账号登录。');
     return { key: identityKey(this.config.appId, profile.tenant_key, profile.open_id), tenant: profile.tenant_key, name: typeof profile.name === 'string' ? profile.name.slice(0, 150) : '飞书用户' };
   }
   issue(profile) {
